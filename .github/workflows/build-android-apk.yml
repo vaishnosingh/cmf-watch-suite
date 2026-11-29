@@ -1,0 +1,77 @@
+name: Build PairFree Android Bridge APK
+
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - "v*"
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-android-apk.yml"
+  pull_request:
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-android-apk.yml"
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install Android 37 platform
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37" "platform-tools"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/gradle/libs.versions.toml', 'android-app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Run Watch Bridge unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK (ready to sideload)
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Build Unsigned Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Collect APK artifacts
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/PairFree-WatchBridge-debug.apk
+          if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/PairFree-WatchBridge-release-unsigned.apk
+          elif [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/PairFree-WatchBridge-release.apk
+          fi
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PairFree-WatchBridge-APK
+          path: android-app/dist/*.apk
+          retention-days: 90

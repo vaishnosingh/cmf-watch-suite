@@ -1,0 +1,24 @@
+# Python & tooling build outputs
+tools/.venv/
+tools/build/
+tools/**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Watch auth state (contains device-specific authkey)
+tools/.watch_state.json
+
+# Rust build outputs
+**/target/
+
+# Android Gradle build outputs & local SDK path
+android-app/.gradle/
+android-app/.kotlin/
+android-app/build/
+android-app/*/build/
+android-app/local.properties
+android-app/dist/
+
+# Logs & temporary files
+*.log
+.DS_Store

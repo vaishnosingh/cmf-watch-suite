@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+    "cmf-wp2-app",
+    "cmf-wp2-ui",
+    "cmf-buds",
+    "examples/hello",
+    "examples/vibration-lab",
+    "examples/motor-hog",
+    "examples/motor-hold",
+    "examples/agent-glow",
+    "examples/api-demo",
+    "examples/herdr-agents",
+    "examples/kit-gallery",
+    "examples/ui-gallery",
+    "examples/lv-demo",
+    "examples/back-owner",
+    "examples/hr-probe",
+    "examples/gps-probe",
+    "examples/wake-probe",
+    "examples/widget-columns",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+cmf-wp2-app = { path = "cmf-wp2-app" }
+cmf-wp2-ui = { path = "cmf-wp2-ui" }
+wp2-core = { path = "../../tools/fw/wp2-core" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
