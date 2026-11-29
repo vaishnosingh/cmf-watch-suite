@@ -168,8 +168,8 @@ def cache_key(target: str, key: bytes) -> None:
 
 async def with_watch(args, action, resume: bool = False):
     """resume: reuse the cached session key of this watch (send, listen), so a running app sees no bind popup."""
-    transport = blegatt.gatt_over_ble(args.address) if args.address else h4.gatt_over_h4(args.hci_port)
-    target = f"ble:{args.address}" if args.address else f"hci:{args.hci_port}"
+    transport = h4.gatt_over_h4(args.hci_port) if args.hci_port else blegatt.gatt_over_ble(args.address)
+    target = f"hci:{args.hci_port}" if args.hci_port else f"ble:{args.address or 'auto'}"
     async with transport as gatt:
         session = link.Session()
         await session.handshake(gatt, key=cached_key(target) if resume else None)
@@ -404,9 +404,9 @@ def parser():
         if name == "listen":
             sub.add_argument("--count", type=int)
             sub.add_argument("--seconds", type=float)
-        where = sub.add_mutually_exclusive_group(required=True)
+        where = sub.add_mutually_exclusive_group(required=False)
         where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
-        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch; omit to auto-scan by watch name")
         sub.set_defaults(handler=handler)
     herdr = commands.add_parser("herdr", help="Daemon for the herdr-agents app (docs/herdr-agents.md)")
     where = herdr.add_mutually_exclusive_group(required=True)
@@ -436,9 +436,9 @@ def parser():
         if name == "set":
             sub.add_argument("card", nargs="*", help="up to 8 cards, in page order")
             sub.add_argument("--wrap", action="store_true", help="the pages wrap around")
-        where = sub.add_mutually_exclusive_group(required=True)
+        where = sub.add_mutually_exclusive_group(required=False)
         where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
-        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch; omit to auto-scan by watch name")
         sub.set_defaults(handler=cmd_cards)
     widget = commands.add_parser("widget", help="An app's widget card (stub 10 templates, docs/widget-push.md)")
     actions = widget.add_subparsers(dest="action", required=True)
@@ -465,7 +465,7 @@ def main(argv=None):
         print(f"Error: {error}", file=sys.stderr)
         return 1
     except (OSError, ValueError, RuntimeError, ConnectionError, BleakError, struct.error) as error:
-        print(f"Error: {error or type(error).__name__}", file=sys.stderr)
+        print(f"Error: {str(error) or type(error).__name__}", file=sys.stderr)
         return 1
     except KeyError as error:
         print(f"Error: missing {error}", file=sys.stderr)

@@ -129,7 +129,7 @@ class Session:
         return text[len(field) + 1:-len(",OK")]
 
     async def _exchange(self, c2, payload, expect, key, timeout):
-        await self.gatt.write(CMD_W, frame(SYSTEM, c2, payload, key), response=False)
+        await self.gatt.write(CMD_W, frame(SYSTEM, c2, payload, key), response=True)
         async with asyncio.timeout(timeout):
             while True:
                 c1, got, body = await self.frames.get()
@@ -141,16 +141,29 @@ class Session:
         if c1 != SYSTEM:
             raise ValueError("only system commands are supported")
         key = key or self.key
-        await self.gatt.write(CMD_W, frame(SYSTEM, c2, payload, key), response=False)
+        while not self.frames.empty():
+            self.frames.get_nowait()
+        await self.gatt.write(CMD_W, frame(SYSTEM, c2, payload, key), response=True)
         # on a shared link (iOS) the notifications carry other hosts' frames too: skip what this key cannot open
         async with asyncio.timeout(timeout):
             while True:
                 got_c1, got, body = await self.frames.get()
                 if got_c1 == SYSTEM and got == expect:
                     try:
-                        return decrypt(key, body)
+                        out = decrypt(key, body)
                     except ValueError:
                         continue
+                    # On Linux BlueZ, notifications often arrive twice (0.5..35ms apart);
+                    # consume the trailing duplicate immediately if it arrives within dedup_delay.
+                    dedup = getattr(self.gatt, "dedup_delay", 0.0)
+                    if dedup > 0:
+                        try:
+                            extra = await asyncio.wait_for(self.frames.get(), timeout=dedup)
+                            if extra != (got_c1, got, body):
+                                await self.frames.put(extra)
+                        except asyncio.TimeoutError:
+                            pass
+                    return out
 
     async def _auth_request(self, c2: int, payload: bytes, expect: int, auth: bytes, timeout: float = 6.0) -> bytes:
         body = await self._exchange(c2, payload, expect, auth, timeout)
@@ -203,7 +216,16 @@ class Session:
         await self.attach(gatt)
         if key and await self.resume(key):
             return
-        secret = bytes.fromhex(await self._shell_value("GETSECRET"))
+        secret_hex = None
+        for attempt in range(3):
+            try:
+                secret_hex = await self._shell_value("GETSECRET")
+                break
+            except TimeoutError:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.5)
+        secret = bytes.fromhex(secret_hex)
         for _ in range(attempts):
             try:
                 auth, nonce = await self._bind(secret)
@@ -214,7 +236,7 @@ class Session:
             await self.request(SYSTEM, 0x804D, b"\xa5", 0x0004)
             # a tap on the bind popup after 0x8049 zeroes the authkey and the stub goes silent: check, else bind again
             try:
-                await self.request(SYSTEM, STUB_INFO, b"\xff", STUB_INFO | 0xA000, timeout=2.0)
+                await self.request(SYSTEM, STUB_INFO, b"\xff", STUB_INFO | 0xA000, timeout=4.0)
                 return
             except TimeoutError:
                 continue

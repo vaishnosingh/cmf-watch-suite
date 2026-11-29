@@ -178,6 +178,7 @@ class Watch:
         self.authkey = None
         self.secret = None
         self.seen = []
+        self.last_crc_ok = True
 
     def log(self, *a):
         if self.verbose:
@@ -186,21 +187,32 @@ class Watch:
     async def find(self, timeout=10.0):
         wanted = self.address or " or ".join(repr(n) for n in self.name_prefix)
         self.log(f"scanning {timeout}s for {wanted} ...")
-        devices = await BleakScanner.discover(timeout=timeout)
+        devices = await BleakScanner.discover(timeout=timeout, return_adv=True)
+        devs = list(devices.values())
         if self.address:
-            for d in devices:
+            for d, _adv in devs:
                 if (d.address or "").upper() == self.address.upper():
                     return d
             if not self.auto_fallback:
                 return None
-            self.log(f"saved address {self.address} not seen; matching by name ...")
-        for d in devices:
-            nm = d.name or ""
-            if matches_name(nm, self.name_prefix):
-                return d
+            self.log(f"saved address {self.address} not seen; matching by watch name ...")
+        matches = [(d, adv) for d, adv in devs if matches_name((d.name or getattr(adv, "local_name", None) or ""), self.name_prefix)]
+        if matches:
+            matches.sort(key=lambda pair: getattr(pair[1], "rssi", -999) if getattr(pair[1], "rssi", None) is not None else -999, reverse=True)
+            if len(matches) > 1 and sys.stdin.isatty():
+                print("Multiple CMF watches found:")
+                for i, (d, adv) in enumerate(matches, 1):
+                    print(f"  {i}) {d.name or getattr(adv, 'local_name', '')} ({d.address}) rssi={getattr(adv, 'rssi', None)}")
+                try:
+                    sel = input("Select watch [1]: ").strip()
+                    idx = int(sel) - 1 if sel.isdigit() and 1 <= int(sel) <= len(matches) else 0
+                except Exception:
+                    idx = 0
+                return matches[idx][0]
+            return matches[0][0]
         if self.verbose:
-            for d in sorted(devices, key=lambda x: (x.name or "")):
-                self.log(f"  {d.address}  {d.name}")
+            for d, adv in sorted(devs, key=lambda pair: (pair[0].name or "")):
+                self.log(f"  {d.address}  rssi={getattr(adv, 'rssi', None)}  {d.name}")
         return None
 
     async def connect(self, timeout=10.0):
@@ -324,17 +336,19 @@ class Watch:
                     return out
 
     def _decode(self, cmd1, cmd2, body, enc):
+        self.last_crc_ok = True
         if enc and self.key is not None and body:
             try:
                 dec = aes_dec(self.key, body)
                 if len(dec) >= 4 and crc32_le(dec[:-4]) == dec[-4:]:
                     body = dec[:-4]
                 else:
+                    self.last_crc_ok = False
                     body = dec
             except Exception:
-                pass
+                self.last_crc_ok = False
         if self.verbose:
-            print(f"  <frame> cmd1={cmd1:#06x} cmd2={cmd2:#06x} enc={enc} len={len(body)} {body.hex()}", flush=True)
+            print(f"  <frame> cmd1={cmd1:#06x} cmd2={cmd2:#06x} enc={enc} crc_ok={self.last_crc_ok} len={len(body)} {body.hex()}", flush=True)
         return body
 
     async def collect(self, seconds):
@@ -382,21 +396,27 @@ class Watch:
     async def reconnect(self, authkey):
         self.authkey = authkey
         self.key = authkey
-        await self.send(0xFFFF, 0x8049, b"\xa5" + b"CMF Watch Pro 2", expect=0x0049)
+        r49 = await self.send(0xFFFF, 0x8049, b"\xa5" + b"CMF Watch Pro 2", expect=0x0049, timeout=4.0)
+        b49 = next((b for _, c2, b in r49 if c2 == 0x0049), None)
+        if not self.last_crc_ok or not b49 or len(b49) != 7 or b49[0] != 0x5A:
+            raise SystemExit("reconnect: stale authkey (0x0049 check failed)")
         nonce = None
         for _ in range(3):
             r = await self.send(0xFFFF, 0x804B, b"\xa5", expect=0x004C, timeout=4.0)
             for _, c2, b in r:
-                if c2 == 0x004C:
+                if c2 == 0x004C and self.last_crc_ok and len(b) == 16:
                     nonce = b
             if nonce:
                 break
         if not nonce:
-            raise SystemExit("reconnect: no nonce")
+            raise SystemExit("reconnect: no valid nonce")
         self.nonce = nonce
         self.key = derive_session(nonce, self.authkey)
         self.log(f"nonce={nonce.hex()} sessionKey={self.key.hex()}")
-        await self.send(0xFFFF, 0x804D, b"\xa5", expect=0x0004, timeout=4.0)
+        r04 = await self.send(0xFFFF, 0x804D, b"\xa5", expect=0x0004, timeout=4.0)
+        b04 = next((b for _, c2, b in r04 if c2 == 0x0004), None)
+        if not self.last_crc_ok or b04 != b"\x5a":
+            raise SystemExit("reconnect: session verification failed (0x0004)")
         await self.send(0xFFFF, 0x8004, struct.pack(">ii", int(time.time()), local_utc_offset_ms()), expect=None, timeout=3.0)
 
     async def handshake(self):
@@ -1501,73 +1521,120 @@ async def _collect_installed_dials(w, wait_s=1.2):
     frames = list(w.seen) + await w.collect_all(wait_s)
     payloads = [b for _c1, c2, b in frames if c2 == 0xA055]
     if not payloads:
-        return {"count": 0, "capacity": WF_CAPACITY, "ids": []}
-    return parse_a055(payloads[-1])
+        dials = {"header": b"", "byte1": 0, "count": 0, "capacity": WF_CAPACITY, "ids": []}
+    else:
+        dials = parse_a055(payloads[-1])
 
+    a055_ids = list(dials.get("ids") or [])
+    merged_ids = list(a055_ids)
+    local_only_ids = set()
 
-def _known_watchface_candidates(listed_ids, exclude_id=None):
-    """Collect candidate dial IDs + friendly names from 0xA055, saved state, and local prebuilt .bin files."""
-    candidates = {}
+    # Watch Pro 2 firmware often omits side-loaded watch faces from 0xA055.
+    # Include locally tracked watch faces so their occupied slot remains visible for replacement.
     st = load_state()
-    saved_wfs = st.get("watchfaces") or {}
-    for k, info in saved_wfs.items():
+    for k, info in (st.get("watchfaces") or {}).items():
         try:
             did = int(k)
         except Exception:
             continue
-        if did == exclude_id:
-            continue
-        candidates[did] = f"{info.get('name', 'Custom')} (saved: {info.get('file') or 'watchface'})"
+        if did not in merged_ids:
+            merged_ids.append(did)
+            local_only_ids.add(did)
 
+    dials["a055_ids"] = a055_ids
+    dials["local_only_ids"] = local_only_ids
+    dials["ids"] = merged_ids
+    return dials
+
+
+def _dial_label_map():
+    """Map known dial IDs -> friendly names from saved state and watch-faces/prebuilt/*.bin."""
+    labels = {}
     wf_dir = Path(__file__).resolve().parents[3] / "watch-faces" / "prebuilt"
     if wf_dir.is_dir():
         for p in sorted(wf_dir.glob("*.bin")):
             try:
                 nm = Watch.wf_validate(p.read_bytes())
-                did = dial_id(nm)
-                if did != exclude_id and did not in candidates:
-                    candidates[did] = f"{nm} (from {p.name})"
+                labels[dial_id(nm)] = f"{nm} ({p.name})"
             except Exception:
                 pass
+    st = load_state()
+    for k, info in (st.get("watchfaces") or {}).items():
+        try:
+            did = int(k)
+            nm = info.get("name") or "Custom"
+            fn = info.get("file") or ""
+            labels[did] = f"{nm} ({fn})" if fn else nm
+        except Exception:
+            pass
+    return labels
 
+
+def _known_watchface_candidates(listed_ids, exclude_id=None):
+    """Collect candidate dial IDs + friendly names from 0xA055, saved state, and local prebuilt .bin files."""
+    labels = _dial_label_map()
+    candidates = {}
     for did in listed_ids:
+        if did != exclude_id:
+            candidates[did] = labels.get(did, "Installed watch face (on watch)")
+    for did, label in labels.items():
         if did != exclude_id and did not in candidates:
-            candidates[did] = "Installed watch face (reported by watch)"
-
+            candidates[did] = label
     return [(did, label) for did, label in candidates.items()]
 
 
-def _prompt_delete_watchface(listed_ids, exclude_id):
-    print("\nWatch face storage is full (all slots occupied).")
-    print("Delete an existing watch face to free space for this install:")
-    cands = _known_watchface_candidates(listed_ids, exclude_id=exclude_id)
-    for idx, (did, label) in enumerate(cands, 1):
-        print(f"  {idx}) {label}  [id={did} / 0x{did:08x}]")
-    print("  m) Enter a dial ID manually (decimal or 0x...)")
+def _prompt_watchface_position(dials, new_id, new_name, occupied_only=False):
+    """Show watch face positions 1..capacity and ask user which position to install/replace at."""
+    ids = list(dials.get("ids") or [])
+    local_only = set(dials.get("local_only_ids") or ())
+    capacity = max(dials.get("capacity") or WF_CAPACITY, len(ids), 1)
+    active_idx = dials.get("byte1", -1)
+    labels = _dial_label_map()
+
+    max_pos = len(ids) if occupied_only else capacity
+    if max_pos <= 0:
+        return None
+
+    print(f"\nWatch face positions ({len(ids)}/{capacity} used):")
+    default_pos = None
+    for idx in range(max_pos):
+        pos = idx + 1
+        if idx < len(ids):
+            did = ids[idx]
+            active_tag = " [ACTIVE]" if idx == active_idx else ""
+            same_tag = " [SAME FACE]" if did == new_id else ""
+            local_tag = " [side-loaded]" if did in local_only else ""
+            label = labels.get(did, "Installed watch face")
+            print(f"  {pos}) {label}  (0x{did:08x}){active_tag}{local_tag}{same_tag}")
+            if did == new_id and default_pos is None:
+                default_pos = pos
+        else:
+            print(f"  {pos}) [Empty slot]")
+            if default_pos is None:
+                default_pos = pos
+    if default_pos is None:
+        default_pos = max_pos
+
     print("  0) Cancel")
-    try:
-        choice = input("Choose watch face to delete [0]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return None
-    if not choice or choice == "0":
-        return None
-    if choice.lower() == "m":
+    while True:
         try:
-            raw = input("Dial ID to delete (decimal or 0x...): ").strip()
+            raw = input(f"\nEnter position (1-{max_pos}) to keep {new_name!r} at [{default_pos}]: ").strip()
         except (EOFError, KeyboardInterrupt):
+            print()
             return None
-        return to_int(raw) if raw else None
-    if choice.isdigit() and 1 <= int(choice) <= len(cands):
-        return cands[int(choice) - 1][0]
-    print("Invalid choice.")
-    return None
+        if raw == "0":
+            return None
+        if raw == "":
+            return default_pos
+        if raw.isdigit() and 1 <= int(raw) <= max_pos:
+            return int(raw)
+        print(f"Please enter a number between 1 and {max_pos} (or 0 to cancel).")
 
 
-async def smart_wf_flash(file_path, address=None, old_id="auto", seed=None,
+async def smart_wf_flash(file_path, address=None, old_id="auto", slot_pos=None, seed=None,
                          ack_timeout=30.0, timeout=10.0, repair=False, dry_run=False,
                          interactive=True):
-    """Fluid watchface flasher: auto-scan -> connect -> auto-replace matching ID -> prompt delete if full."""
+    """Fluid watchface flasher: auto-scan -> connect -> pick/replace position cleanly."""
     path = Path(file_path)
     data = path.read_bytes()
     name = Watch.wf_validate(data)
@@ -1577,10 +1644,8 @@ async def smart_wf_flash(file_path, address=None, old_id="auto", seed=None,
         print("dry run: no BLE")
         return
 
-    st = load_state()
-    target_addr = address or st.get("address") or None
-    w = Watch(address=target_addr, verbose=False, auto_fallback=True)
-    print(f"Scanning & connecting to watch ({target_addr or 'auto-detect'})...")
+    w = Watch(address=address, verbose=False, auto_fallback=True)
+    print(f"Scanning & connecting ({address or 'by watch name: CMF Watch Pro 2 / 3 Pro'})...")
     dev = await w.connect(timeout)
     print(f"Connected: {dev.name or 'CMF Watch'} ({dev.address})")
 
@@ -1588,106 +1653,194 @@ async def smart_wf_flash(file_path, address=None, old_id="auto", seed=None,
         args_ns = argparse.Namespace(repair=repair)
         await ensure_session(w, args_ns)
         dials = await _collect_installed_dials(w, wait_s=1.2)
-        listed_ids = dials.get("ids", [])
-        print(f"Watch slots: {dials.get('count', '?')}/{dials.get('capacity', WF_CAPACITY)} | listed IDs={len(listed_ids)}")
+        listed_ids = list(dials.get("ids") or [])
+        local_only_ids = set(dials.get("local_only_ids") or ())
+        capacity = max(dials.get("capacity") or WF_CAPACITY, len(listed_ids), 1)
 
-        async def _try_upload(try_old_id):
-            mode = "append" if try_old_id == 0 else f"replace 0x{try_old_id:08x}"
+        async def _try_upload(try_old_id, try_new_id=new_id):
+            mode = (
+                f"delete 0x{try_old_id:08x}" if try_new_id == 0
+                else ("append" if try_old_id == 0 else f"replace 0x{try_old_id:08x} -> 0x{try_new_id:08x}")
+            )
             print(f"Starting transfer ({mode})...")
             return await w.wf_upload(
                 data,
                 old_id=try_old_id,
+                new_id=try_new_id,
                 seed=seed,
                 timeout=ack_timeout,
                 progress=_print_wf_progress,
             )
 
-        if old_id != "auto":
-            chosen_old = to_int(str(old_id))
-            code, _, _, sent = await _try_upload(chosen_old)
+        async def _append_direct():
+            try:
+                code, _, _, sent = await _try_upload(0, try_new_id=new_id)
+            except WatchfaceRejected as exc:
+                code, sent = exc.code, 0
+            return code, sent
+
+        async def _install_replacing(target_old_id, pos_label=None):
+            is_local_only = target_old_id in local_only_ids
+            # Watch Pro 2 rejects `old_id == new_id` with 0x0A in one shot.
+            # When target_old_id == new_id, delete the existing face first (new_id=0) then append (old_id=0).
+            if target_old_id == new_id:
+                print(f"Position {pos_label or ''} already has the same ID (0x{new_id:08x}) -> refreshing cleanly...")
+                try:
+                    dcode, _, _, _ = await _try_upload(target_old_id, try_new_id=0)
+                except WatchfaceRejected as exc:
+                    dcode = exc.code
+                if dcode != 1:
+                    if is_local_only:
+                        forget_watchface(target_old_id)
+                        code2, sent2 = await _append_direct()
+                        if code2 == 1:
+                            record_watchface(new_id, name, path.name)
+                            print(f"OK: installed {name!r} (id={new_id}, {sent2}/{len(data)} bytes)")
+                            return True
+                        return code2
+                    raise SystemExit(f"could not clear existing watch face 0x{target_old_id:08x} (code={dcode!r})")
+                forget_watchface(target_old_id)
+                code, sent = await _append_direct()
+                if code == 1:
+                    record_watchface(new_id, name, path.name)
+                    print(f"OK: replaced {name!r} cleanly (id={new_id}, {sent}/{len(data)} bytes)")
+                    return True
+                return code
+
+            # Replacing a different dial ID works in one step (`old_id != new_id`)
+            # Note: if `new_id` also exists elsewhere in another slot, remove that duplicate copy first.
+            if new_id in listed_ids and new_id != target_old_id:
+                print(f"Note: {name!r} (0x{new_id:08x}) is already in another slot -> removing duplicate first...")
+                try:
+                    dcode, _, _, _ = await _try_upload(new_id, try_new_id=0)
+                except WatchfaceRejected as exc:
+                    dcode = exc.code
+                if dcode == 1:
+                    forget_watchface(new_id)
+                    if new_id in listed_ids:
+                        listed_ids.remove(new_id)
+                    # If deleting shifted our slot to empty, append directly
+                    if target_old_id not in listed_ids:
+                        target_old_id = 0
+
+            try:
+                code, _, _, sent = await _try_upload(target_old_id, try_new_id=new_id)
+            except WatchfaceRejected as exc:
+                code, sent = exc.code, 0
             if code == 1:
+                if target_old_id:
+                    forget_watchface(target_old_id)
                 record_watchface(new_id, name, path.name)
                 print(f"OK: installed {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
-                return
-            raise SystemExit(f"watchface flash failed: code={code!r}")
-
-        # Auto mode:
-        # 1) If watch explicitly lists new_id in 0xA055, replace it directly.
-        if new_id in listed_ids:
-            print(f"Found matching watch face ID (0x{new_id:08x}) on watch -> replacing automatically...")
-            code, _, _, sent = await _try_upload(new_id)
-            if code == 1:
-                record_watchface(new_id, name, path.name)
-                print(f"OK: replaced {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
-                return
+                return True
+            if code == 0x0A and target_old_id:
+                # Fallback: delete old_id first, then append
+                print(f"Direct replace returned 0x0A -> deleting 0x{target_old_id:08x} first then installing...")
+                try:
+                    dcode, _, _, _ = await _try_upload(target_old_id, try_new_id=0)
+                except WatchfaceRejected as exc:
+                    dcode = exc.code
+                if dcode == 1 or is_local_only:
+                    forget_watchface(target_old_id)
+                    code2, sent2 = await _append_direct()
+                    if code2 == 1:
+                        record_watchface(new_id, name, path.name)
+                        print(f"OK: installed {name!r} (id={new_id}, {sent2}/{len(data)} bytes)")
+                        return True
+                    return code2
             raise SystemExit(f"watchface replace failed: code={code!r}")
 
-        # 2) Try append (old_id=0).
-        try:
-            code, _, _, sent = await _try_upload(0)
-        except WatchfaceRejected as exc:
-            code = exc.code
-            sent = 0
+        async def _handle_full_or_fail(code, allow_prompt=True):
+            if code != 0x0A:
+                raise SystemExit(f"watchface flash failed: code={code!r}")
+            print(
+                f"\nWatch storage rejected adding as new (0x0A: {len(listed_ids)}/{capacity} slots used — "
+                "watch face partition is full or an unlisted side-loaded dial occupies this slot)."
+            )
+            if allow_prompt and interactive and sys.stdin.isatty():
+                print("Choose an existing occupied position to replace instead:")
+                rep_pos = _prompt_watchface_position(dials, new_id, name, occupied_only=True)
+                if rep_pos is None:
+                    print("Cancelled.")
+                    return
+                rep_old_id = listed_ids[rep_pos - 1]
+                res = await _install_replacing(rep_old_id, pos_label=rep_pos)
+                if res is True:
+                    return
+                raise SystemExit(f"watchface replace failed: code={res!r}")
+            raise SystemExit(
+                f"No free watch face space left ({len(listed_ids)}/{capacity} used). "
+                "Pick an occupied position (`--slot 1..{0}`) or delete a watch face first.".format(len(listed_ids))
+            )
 
+        # Explicit --old-id override from CLI
+        if old_id != "auto":
+            chosen_old = to_int(str(old_id))
+            if chosen_old == 0:
+                code, sent = await _append_direct()
+                if code == 1:
+                    record_watchface(new_id, name, path.name)
+                    print(f"OK: installed {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
+                    return
+                await _handle_full_or_fail(code)
+                return
+            res = await _install_replacing(chosen_old)
+            if res is True:
+                return
+            raise SystemExit(f"watchface replace failed: code={res!r}")
+
+        # Position-based selection (interactive prompt or explicit --slot)
+        chosen_pos = None
+        if slot_pos is not None:
+            if not 1 <= slot_pos <= capacity:
+                raise SystemExit(f"--slot must be between 1 and {capacity}")
+            chosen_pos = slot_pos
+        elif interactive and sys.stdin.isatty():
+            chosen_pos = _prompt_watchface_position(dials, new_id, name)
+            if chosen_pos is None:
+                print("Cancelled.")
+                return
+
+        if chosen_pos is not None:
+            if chosen_pos <= len(listed_ids):
+                slot_old_id = listed_ids[chosen_pos - 1]
+                print(f"Position {chosen_pos} is occupied (0x{slot_old_id:08x}) -> replacing it...")
+                res = await _install_replacing(slot_old_id, pos_label=chosen_pos)
+                if res is True:
+                    return
+                await _handle_full_or_fail(res, allow_prompt=(slot_pos is None))
+                return
+            print(f"Position {chosen_pos} is empty -> adding automatically...")
+            # If this exact face is already installed at another slot, replace/refresh it instead of hitting 0x0A
+            if new_id in listed_ids:
+                existing_pos = listed_ids.index(new_id) + 1
+                print(f"{name!r} is already present at position {existing_pos} -> refreshing it...")
+                res = await _install_replacing(new_id, pos_label=existing_pos)
+                if res is True:
+                    return
+                await _handle_full_or_fail(res, allow_prompt=(slot_pos is None))
+                return
+            code, sent = await _append_direct()
+            if code == 1:
+                record_watchface(new_id, name, path.name)
+                print(f"OK: installed {name!r} at position {len(listed_ids) + 1} (id={new_id}, {sent}/{len(data)} bytes)")
+                return
+            await _handle_full_or_fail(code, allow_prompt=(slot_pos is None))
+            return
+
+        # Non-interactive fallback (--old-id auto without TTY or --slot)
+        if new_id in listed_ids:
+            res = await _install_replacing(new_id)
+            if res is True:
+                return
+            await _handle_full_or_fail(res, allow_prompt=False)
+            return
+        code, sent = await _append_direct()
         if code == 1:
             record_watchface(new_id, name, path.name)
             print(f"OK: installed {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
             return
-
-        # 3) On 0x0A, Watch Pro 2 may omit an already side-loaded face from 0xA055; try replacing new_id first.
-        if code == 0x0A:
-            print(f"Append rejected (0x0A). Checking if same watch face ID (0x{new_id:08x}) is already installed...")
-            try:
-                code2, _, _, sent2 = await _try_upload(new_id)
-            except WatchfaceRejected as exc:
-                code2 = exc.code
-                sent2 = 0
-            if code2 == 1:
-                record_watchface(new_id, name, path.name)
-                print(f"OK: found matching ID and replaced {name!r} ({sent2}/{len(data)} bytes)")
-                return
-
-            # 4) Still 0x0A -> slots are genuinely full. Prompt user to delete one and immediately retry!
-            if code2 == 0x0A:
-                if not interactive or not sys.stdin.isatty():
-                    raise SystemExit(
-                        "No free watch face space left on the watch (all slots full). "
-                        "Delete a watch face first (wf-delete) and retry."
-                    )
-                while True:
-                    del_id = _prompt_delete_watchface(listed_ids, exclude_id=new_id)
-                    if del_id is None:
-                        raise SystemExit("Cancelled: free a watch face slot and try again.")
-                    print(f"Deleting watch face id={del_id} (0x{del_id:08x})...")
-                    try:
-                        dcode, _, _, _ = await w.wf_upload(
-                            data,
-                            old_id=del_id,
-                            new_id=0,
-                            timeout=ack_timeout,
-                            progress=_print_wf_progress,
-                        )
-                    except WatchfaceRejected as exc:
-                        dcode = exc.code
-                    if dcode != 1:
-                        print(f"Watch rejected delete for 0x{del_id:08x} (code={dcode!r}); choose another.")
-                        continue
-                    forget_watchface(del_id)
-                    if del_id in listed_ids:
-                        listed_ids.remove(del_id)
-                    print(f"Deleted 0x{del_id:08x}. Now flashing {name!r}...")
-                    try:
-                        fcode, _, _, fsent = await _try_upload(0)
-                    except WatchfaceRejected as exc:
-                        fcode = exc.code
-                        fsent = 0
-                    if fcode == 1:
-                        record_watchface(new_id, name, path.name)
-                        print(f"OK: installed {name!r} (id={new_id}, {fsent}/{len(data)} bytes)")
-                        return
-                    if fcode != 0x0A:
-                        raise SystemExit(f"watchface flash failed after delete: {fcode!r}")
-        raise SystemExit(f"watchface flash failed: {code!r}")
+        await _handle_full_or_fail(code, allow_prompt=False)
     finally:
         await w.disconnect()
 
@@ -1700,6 +1853,7 @@ async def cmd_wf_flash(args):
         file_path=file_path,
         address=args.address,
         old_id=args.old_id,
+        slot_pos=args.slot,
         seed=args.seed,
         ack_timeout=args.ack_timeout,
         timeout=args.timeout,
@@ -1723,8 +1877,7 @@ async def cmd_wf_delete(args):
     if args.dry_run:
         print("dry run: no BLE")
         return
-    st = load_state()
-    w = Watch(address=args.address or st.get("address") or None, verbose=False, auto_fallback=True)
+    w = Watch(address=args.address, verbose=False, auto_fallback=True)
     await w.connect(args.timeout)
     try:
         await ensure_session(w, args)
@@ -1779,8 +1932,9 @@ def main():
     p = sub.add_parser("wf-flash")
     p.add_argument("file_pos", nargs="?", help="watchface .bin file path")
     p.add_argument("--file", help="watchface .bin file path")
+    p.add_argument("--slot", type=int, help="1-based watchface slot position to place/replace at")
     p.add_argument("--old-id", default="auto",
-                   help="dial id to replace, '0' to append, or 'auto' (default: auto-replace matching ID or prompt if full)")
+                   help="dial id to replace, '0' to append, or 'auto' (default: ask slot position / auto-replace)")
     p.add_argument("--seed", help="dial-id seed (defaults to the name inside the file)")
     p.add_argument("--ack-timeout", type=float, default=30.0)
     p.add_argument("--dry-run", action="store_true")

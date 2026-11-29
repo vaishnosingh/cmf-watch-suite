@@ -47,7 +47,7 @@ def ask(prompt: str, default: str | None = None) -> str:
         val = input(f"{prompt}{suffix}: ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
-        return ""
+        return default if default is not None else ""
     return val if val else (default or "")
 
 
@@ -63,23 +63,12 @@ def load_watch_state() -> dict:
     return cw.load_state()
 
 
-def get_address(required: bool = True) -> str | None:
+def get_address(required: bool = False) -> str | None:
+    """Return an explicitly pinned watch address if configured; None means scan dynamically by watch name."""
     st = load_watch_state()
-    addr = st.get("address")
+    addr = st.get("pinned_address") or None
     if addr or not required:
         return addr
-    print(_c(YELLOW, "No watch BLE address saved yet."))
-    entered = ask("Enter watch BLE address (e.g. AA:BB:CC:DD:EE:FF) or leave blank to scan")
-    if entered:
-        st["address"] = entered.upper()
-        cw.save_state(st)
-        return st["address"]
-    run_cmf_watch(["scan"])
-    entered = ask("Enter watch BLE address from scan")
-    if entered:
-        st["address"] = entered.upper()
-        cw.save_state(st)
-        return st["address"]
     return None
 
 
@@ -241,8 +230,11 @@ def firmware_menu() -> None:
             print("  a) Recommended: Flash Stock Backup first (clean recovery), then Custom FW + Apps")
             print("  b) Flash any firmware (.bin) directly in recovery mode")
             print("  c) Force fresh BLE pair/authkey first")
+            print("  d) Enter Watch Bluetooth Address manually (Settings -> About -> Bluetooth)")
             sub = ask("Select recovery step", "a").lower()
-            if sub == "c":
+            if sub == "d":
+                enter_manual_ble_address()
+            elif sub == "c":
                 addr = get_address(required=False)
                 run_cmf_watch([*(["--address", addr] if addr else []), "pair"])
             elif sub == "a":
@@ -293,7 +285,7 @@ def _inspect_app_package(path: Path) -> str:
     return "raw_bin"
 
 
-def _flash_single_app(path: Path, addr: str) -> None:
+def _flash_single_app(path: Path, addr: str | None) -> None:
     kind = _inspect_app_package(path)
     slot_arg: list[str] = []
     pkg_to_flash = path
@@ -327,7 +319,7 @@ def _flash_single_app(path: Path, addr: str) -> None:
         custom_slot = ask("Target slot (leave blank for auto, or 0..15 / loader)", "")
         if custom_slot:
             slot_arg = ["--slot", custom_slot]
-    run_wp2apps(["install", str(pkg_to_flash), "--address", addr, *slot_arg])
+    run_wp2apps(["install", str(pkg_to_flash), *_wp2apps_target_args(addr), *slot_arg])
 
 
 def _list_rust_crates() -> list[str]:
@@ -364,6 +356,10 @@ def _scaffold_new_app() -> None:
     print("Edit src/main.rs, then build & flash it from Option 6!")
 
 
+def _wp2apps_target_args(addr: str | None) -> list[str]:
+    return ["--address", addr] if addr else []
+
+
 def watch_apps_menu() -> None:
     while True:
         print(_c(BOLD + CYAN, "\n--- WATCH APPS MENU (.wp2app / .bin / Rust SDK) ---"))
@@ -378,35 +374,29 @@ def watch_apps_menu() -> None:
         ch = ask("Choice", "0")
         if ch == "1":
             addr = get_address()
-            if addr:
-                order_names = ["loader.wp2app", "cmf-buds.wp2app", "v-maps.wp2app", "vela-nav.wp2app"]
-                for fname in order_names:
-                    p = WATCH_APPS_PREBUILT / fname
-                    if p.is_file():
-                        slot_args = ["--slot", "loader"] if fname == "loader.wp2app" else []
-                        print(_c(BOLD, f"\n==> Installing {fname}..."))
-                        run_wp2apps(["install", str(p), "--address", addr, *slot_args])
-                    else:
-                        print(_c(YELLOW, f"Skipping missing {fname}"))
+            targs = _wp2apps_target_args(addr)
+            order_names = ["loader.wp2app", "cmf-buds.wp2app", "v-maps.wp2app", "vela-nav.wp2app"]
+            for fname in order_names:
+                p = WATCH_APPS_PREBUILT / fname
+                if p.is_file():
+                    slot_args = ["--slot", "loader"] if fname == "loader.wp2app" else []
+                    print(_c(BOLD, f"\n==> Installing {fname} (scanning by watch name)..."))
+                    run_wp2apps(["install", str(p), *targs, *slot_args])
+                else:
+                    print(_c(YELLOW, f"Skipping missing {fname}"))
             pause()
         elif ch == "2":
-            addr = get_address()
-            if addr:
-                p = pick_file(WATCH_APPS_PREBUILT, (".wp2app", ".bin"), "watch apps (.wp2app / .bin)")
-                if p:
-                    _flash_single_app(p, addr)
+            p = pick_file(WATCH_APPS_PREBUILT, (".wp2app", ".bin"), "watch apps (.wp2app / .bin)")
+            if p:
+                _flash_single_app(p, get_address())
             pause()
         elif ch == "3":
-            addr = get_address()
-            if addr:
-                run_wp2apps(["list", "--address", addr])
+            run_wp2apps(["list", *_wp2apps_target_args(get_address())])
             pause()
         elif ch == "4":
-            addr = get_address()
-            if addr:
-                slot = ask("Slot to remove (0..15 or loader)")
-                if slot:
-                    run_wp2apps(["remove", "--slot", slot, "--address", addr])
+            slot = ask("Slot to remove (0..15 or loader)")
+            if slot:
+                run_wp2apps(["remove", "--slot", slot, *_wp2apps_target_args(get_address())])
             pause()
         elif ch == "5":
             loader = WATCH_APPS_PREBUILT / "loader.wp2app"
@@ -417,9 +407,7 @@ def watch_apps_menu() -> None:
                 out_loader = WATCH_APPS_PREBUILT / "loader-ordered.wp2app"
                 rc = run_wp2apps(["order", str(loader), *names.split(), "--output", str(out_loader)])
                 if rc == 0 and confirm("Install reordered loader to watch now?", default=True):
-                    addr = get_address()
-                    if addr:
-                        run_wp2apps(["install", str(out_loader), "--slot", "loader", "--address", addr])
+                    run_wp2apps(["install", str(out_loader), "--slot", "loader", *_wp2apps_target_args(get_address())])
             pause()
         elif ch == "6":
             crates = _list_rust_crates()
@@ -438,10 +426,40 @@ def watch_apps_menu() -> None:
             return
 
 
+def enter_manual_ble_address() -> str | None:
+    """Show on-watch instructions and let user manually enter or clear a Bluetooth MAC address."""
+    import re
+    st = load_watch_state()
+    current = st.get("pinned_address") or "Auto-scan by watch name"
+    print(_c(BOLD + CYAN, "\n--- MANUAL WATCH BLUETOOTH ADDRESS ---"))
+    print(_c(BOLD, "How to view Bluetooth address on your CMF Watch:"))
+    print("  1. On your watch, open " + _c(YELLOW, "Settings"))
+    print("  2. Scroll all the way to the bottom and select " + _c(YELLOW, "About"))
+    print("  3. Look at the " + _c(YELLOW, "Bluetooth") + " field (e.g. AA:BB:CC:DD:EE:FF)")
+    print(f"\n  Current target: {_c(GREEN, current)}")
+    print("  Enter the Bluetooth address below, 'auto' to auto-scan by watch name, or blank to cancel.")
+    raw = ask("Bluetooth address (or 'auto')")
+    if not raw:
+        return st.get("pinned_address") or None
+    if raw.lower() in ("auto", "clear", "none"):
+        st.pop("pinned_address", None)
+        cw.save_state(st)
+        print(_c(GREEN, "Switched back to Auto-scan by watch name."))
+        return None
+    norm = raw.strip().replace("-", ":").upper()
+    if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", norm) and len(norm) < 8:
+        print(_c(RED, f"'{raw}' does not look like a valid Bluetooth address (expected AA:BB:CC:DD:EE:FF)."))
+        return st.get("pinned_address") or None
+    st["pinned_address"] = norm
+    cw.save_state(st)
+    print(_c(GREEN, f"Saved manual Watch Bluetooth address: {norm}"))
+    return norm
+
+
 def watch_faces_menu() -> None:
     while True:
         print(_c(BOLD + CYAN, "\n--- WATCH FACES MENU (.bin) ---"))
-        print("  1) Flash a Watch Face (auto-scan -> connect -> auto-replace / free space)")
+        print("  1) Flash a Watch Face (auto-scan -> choose slot position -> add or replace)")
         print("  2) List Installed Watch Face IDs on Watch")
         print("  3) Delete a Watch Face")
         print("  0) Back")
@@ -492,7 +510,7 @@ def watch_tools_menu() -> None:
     while True:
         print(_c(BOLD + CYAN, "\n--- WATCH CONNECTION & DIAGNOSTICS ---"))
         print("  1) Scan Nearby BLE Devices")
-        print("  2) Set / Change Saved Watch BLE Address")
+        print("  2) Enter / Clear Watch Bluetooth Address Manually (with watch guide)")
         print("  3) Pair Watch & Save Fresh Authkey")
         print("  4) Watch Info & AT Telemetry (version, serial, battery, sensors)")
         print("  5) Sync Watch Time")
@@ -502,26 +520,19 @@ def watch_tools_menu() -> None:
             run_cmf_watch(["scan"])
             pause()
         elif ch == "2":
-            st = load_watch_state()
-            new_addr = ask("Watch BLE address", st.get("address") or "")
-            if new_addr:
-                st["address"] = new_addr.upper()
-                cw.save_state(st)
-                print(_c(GREEN, f"Saved address: {st['address']}"))
+            enter_manual_ble_address()
             pause()
         elif ch == "3":
             addr = get_address(required=False)
             run_cmf_watch([*(["--address", addr] if addr else []), "pair"])
             pause()
         elif ch == "4":
-            addr = get_address()
-            if addr:
-                run_cmf_watch(["--address", addr, "info"])
+            addr = get_address(required=False)
+            run_cmf_watch([*(["--address", addr] if addr else []), "info"])
             pause()
         elif ch == "5":
-            addr = get_address()
-            if addr:
-                run_cmf_watch(["--address", addr, "sync"])
+            addr = get_address(required=False)
+            run_cmf_watch([*(["--address", addr] if addr else []), "sync"])
             pause()
         elif ch == "0":
             return
@@ -595,7 +606,8 @@ def android_menu() -> None:
 
 def print_banner() -> None:
     st = load_watch_state()
-    addr = st.get("address") or "not set"
+    pinned = st.get("pinned_address")
+    target_label = f"Pinned {pinned}" if pinned else "Auto-scan by watch name"
     has_key = "yes" if st.get("authkey") else "no"
     n_stock = len(list(FIRMWARE_STOCK_DIR.glob("*.bin"))) if FIRMWARE_STOCK_DIR.is_dir() else 0
     n_custom = len([p for p in FIRMWARE_CUSTOM_DIR.glob("*.bin") if not p.name.startswith("app_")]) if FIRMWARE_CUSTOM_DIR.is_dir() else 0
@@ -606,7 +618,7 @@ def print_banner() -> None:
     print(_c(BOLD + CYAN, "\n============================================================"))
     print(_c(BOLD + CYAN, "          CMF WATCH PRO 2 — UNIFIED CONTROL SUITE"))
     print(_c(BOLD + CYAN, "============================================================"))
-    print(f"  Watch Address : {_c(GREEN if addr != 'not set' else YELLOW, addr)}   | Authkey: {has_key}")
+    print(f"  Watch Target  : {_c(GREEN, target_label)}   | Authkey: {has_key}")
     print(f"  Assets        : Stock FW={n_stock} | Custom FW={n_custom} | Apps={n_apps} | Faces={n_faces} | APK={has_apk}")
     print(_c(CYAN, "------------------------------------------------------------"))
 
@@ -631,7 +643,7 @@ def main() -> None:
             watch_tools_menu()
         elif ch == "5":
             android_menu()
-        elif ch == "0":
+        elif ch in ("0", ""):
             print("Bye!")
             return
 

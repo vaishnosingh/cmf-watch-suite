@@ -70,6 +70,8 @@ class Ota:
         self.key = None
         self.authkey = None
         self.client = None
+        self.connected_address = None
+        self.last_crc_ok = True
         self.rx = asyncio.Queue()
         self.parsers = {}
         self._last_rx_frame = None
@@ -99,12 +101,13 @@ class Ota:
             raise SystemExit("specified watch not found; refusing fallback")
         for d in devs:
             name = (d.name or "").lower()
-            if "cmf watch pro 2" in name:
+            if "cmf watch" in name:
                 return d
-        raise SystemExit("CMF Watch Pro 2 not found (pass --address)")
+        raise SystemExit("CMF Watch not found by name (make sure watch Bluetooth is enabled)")
 
     async def connect(self):
         dev = await self.find()
+        self.connected_address = dev.address
         self.log(f"connecting {dev.address} {dev.name} ...")
         self.client = BleakClient(dev, timeout=30.0)
         await self.client.connect()
@@ -149,14 +152,17 @@ class Ota:
             self.rx.put_nowait(frame_sig)
 
     def decrypt(self, body, enc):
+        self.last_crc_ok = True
         if not enc or not self.key or not body:
             return body
         try:
             d = cw.aes_dec(self.key, body)
             if len(d) >= 4 and cw.crc32_le(d[:-4]) == d[-4:]:
                 return d[:-4]
+            self.last_crc_ok = False
             return d
         except Exception:
+            self.last_crc_ok = False
             return body
 
     async def wait_cmd(self, cmd2, timeout):
@@ -175,33 +181,80 @@ class Ota:
             if c2 == cmd2:
                 return dec
 
+    async def _fresh_pair_authkey(self):
+        """Perform AT GETSECRET + 0x8047 pair on the active BLE connection and persist authkey."""
+        import hashlib
+        sh_q = asyncio.Queue()
+        await self.client.start_notify(cw.SH_N, lambda _s, d: sh_q.put_nowait(bytes(d)))
+        await self.client.write_gatt_char(cw.SH_W, b"AT GETSECRET\r\n", response=True)
+        chunks = []
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            try:
+                piece = await asyncio.wait_for(sh_q.get(), timeout=max(0.1, deadline - time.monotonic()))
+                chunks.append(piece)
+                joined = b"".join(chunks)
+                if b"OK" in joined or b"ERROR" in joined:
+                    break
+            except asyncio.TimeoutError:
+                break
+        joined = b"".join(chunks)
+        if b"OK" not in joined:
+            raise SystemExit("auto-pair failed: could not read AT GETSECRET")
+        secret = bytes.fromhex(joined.decode("latin1").split("GETSECRET:")[-1].split(",")[0].strip())
+        rnd1 = os.urandom(16)
+        signed1 = hashlib.sha256(rnd1 + secret).digest()
+        self.key = None
+        for _ in range(3):
+            await self.write_cmd(cw.build_frame(0xFFFF, 0x8047, rnd1 + signed1, key=None))
+            reply = await self.wait_cmd(0x0048, 5.0)
+            if reply and len(reply) >= 48:
+                rnd2, signed2 = reply[:16], reply[16:48]
+                if signed2 == hashlib.sha256(rnd2 + secret).digest():
+                    ak = hashlib.sha256(rnd1 + rnd2 + secret).digest()[:16]
+                    cw.update_state(address=self.connected_address, secret=secret.hex(), authkey=ak.hex())
+                    self.log(f"auto-paired fresh authkey={ak.hex()}")
+                    return ak
+        raise SystemExit("auto-pair failed: no valid 0x0048 reply")
+
     async def handshake(self):
         self.authkey = bytes.fromhex(self.args.authkey) if self.args.authkey else load_authkey()
-        if not self.authkey:
-            raise SystemExit("no authkey (pass --authkey or create .watch_state.json)")
-        self.log(f"authkey={self.authkey.hex()}")
-        self.key = self.authkey
-        await self.write_cmd(cw.build_frame(0xFFFF, 0x8049, b"\xa5CMF Watch Pro 2", key=self.authkey))
-        await self.wait_cmd(0x0049, 5.0)
-        nonce = None
-        for _ in range(3):
-            await self.write_cmd(cw.build_frame(0xFFFF, 0x804B, b"\xa5", key=self.authkey))
-            nonce = await self.wait_cmd(0x004C, 4.0)
-            if nonce:
-                break
-        if not nonce:
-            raise SystemExit("no nonce (0x804C)")
-        self.log(f"nonce={nonce.hex()}")
-        self.key = cw.derive_session(nonce, self.authkey)
-        self.log(f"sessionKey={self.key.hex()}")
-        await self.write_cmd(cw.build_frame(0xFFFF, 0x804D, b"\xa5", key=self.key))
-        await self.wait_cmd(0x0004, 4.0)
-        await self.write_cmd(cw.build_frame(0xFFFF, 0x8004,
-                                            struct.pack(">ii", int(time.time()), cw.local_utc_offset_ms()),
-                                            key=self.key))
-        if self.args.key:
-            self.key = bytes.fromhex(self.args.key)
-            self.log(f"sessionKey overridden -> {self.key.hex()}")
+        for attempt in range(2):
+            if not self.authkey:
+                self.log("no saved authkey -> auto-pairing...")
+                self.authkey = await self._fresh_pair_authkey()
+            self.log(f"authkey={self.authkey.hex()}")
+            self.key = self.authkey
+            await self.write_cmd(cw.build_frame(0xFFFF, 0x8049, b"\xa5CMF Watch Pro 2", key=self.authkey))
+            r49 = await self.wait_cmd(0x0049, 5.0)
+            valid49 = bool(r49 and self.last_crc_ok and len(r49) == 7 and r49[0] == 0x5A)
+            nonce = None
+            if valid49:
+                for _ in range(3):
+                    await self.write_cmd(cw.build_frame(0xFFFF, 0x804B, b"\xa5", key=self.authkey))
+                    n = await self.wait_cmd(0x004C, 4.0)
+                    if n and self.last_crc_ok and len(n) == 16:
+                        nonce = n
+                        break
+            if valid49 and nonce:
+                self.log(f"nonce={nonce.hex()}")
+                self.key = cw.derive_session(nonce, self.authkey)
+                self.log(f"sessionKey={self.key.hex()}")
+                await self.write_cmd(cw.build_frame(0xFFFF, 0x804D, b"\xa5", key=self.key))
+                r04 = await self.wait_cmd(0x0004, 4.0)
+                if self.last_crc_ok and r04 == b"\x5a":
+                    await self.write_cmd(cw.build_frame(0xFFFF, 0x8004,
+                                                        struct.pack(">ii", int(time.time()), cw.local_utc_offset_ms()),
+                                                        key=self.key))
+                    if self.args.key:
+                        self.key = bytes.fromhex(self.args.key)
+                        self.log(f"sessionKey overridden -> {self.key.hex()}")
+                    return
+            if attempt == 0 and not self.args.authkey:
+                self.log("authkey stale -> re-pairing automatically...")
+                self.authkey = None
+                continue
+            raise SystemExit("handshake failed (stale authkey)")
 
     async def write_cmd(self, frame, resp=True):
         await self.client.write_gatt_char(cw.CMD_W, frame, response=resp)

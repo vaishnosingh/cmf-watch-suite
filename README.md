@@ -1,5 +1,13 @@
 # CMF Watch Pro 2 — Unified Suite
 
+> [!CAUTION]
+> ### ⚠️ DISCLAIMER & WARNING — DO THIS AT YOUR OWN RISK
+>
+> **Flashing custom firmware, patched `app.bin` images, or the custom app loader can lead to a bricked watch** (for example, getting stuck on *"Please connect to the app to upgrade again"*), bootloops, or data loss. Always turn **OFF Bluetooth on your phone** while flashing over BLE and verify firmware images before flashing. **Proceed strictly at your own risk.**
+>
+> ---
+> **Already bricked?** Try recovering from the **Recovery Tool** (`./watchctl.sh` → `1) Firmware` → `3) Recovery / Unbrick Mode`) — *maybe by luck it could work!*
+
 A complete, self-contained repository for **CMF Watch Pro 2 (`JX402`)** firmware management, recovery/unbrick flashing, Rust watch apps, `.bin` watch faces, and the **PairFree WatchBridge** Android companion app (with automated GitHub Actions APK builds).
 
 ---
@@ -35,6 +43,7 @@ cmf-watch-suite/
 │
 ├── watch-faces/
 │   └── prebuilt/                   # Drop ANY watch face .bin file here to flash from the menu
+│       ├── pixel_fixed.bin         #   Pixel Dig custom watch face
 │       └── singularity.bin         #   Singularity custom watch face
 │
 ├── android-app/                    # Self-contained PairFree WatchBridge Android app (Kotlin/Compose/Gradle)
@@ -155,10 +164,19 @@ Launch the interactive menu-driven suite:
 ### 3. Watch Faces (`3) Watch Faces`)
 
 - Drop any CMF Watch Pro 2 watch face `.bin` into `watch-faces/prebuilt/`.
-- Option `1` automatically **scans for the watch, connects over BLE, validates the `.bin`, and checks installed dial IDs**:
-  - If the same watch face ID is already present on the watch, it **replaces it automatically**.
-  - If watch face storage is full (all 6 custom slots occupied), it **prompts you to delete an existing watch face right in-place** to free space and immediately flashes the new face.
+- Option `1` automatically **scans by watch name (or uses your manual Bluetooth address), connects, and displays all positions (`1..7`)** on the watch:
+  - Choose which position (`1..7`) to keep the flashed watch face at:
+    - If that **position is already occupied** (even by the exact same watch face ID), it **replaces it automatically**.
+    - If that **position is empty**, it **adds it automatically**.
 - Option `2` & `3` list or delete installed custom dial IDs.
+
+### Manual Bluetooth Address (Optional)
+
+By default, every tool scans automatically by watch name (`CMF Watch Pro 2` / `CMF Watch 3 Pro`). If you prefer to connect using a specific Bluetooth MAC address:
+1. On your watch, go to **Settings**
+2. Scroll all the way to the bottom and select **About**
+3. Read the **Bluetooth** address (e.g., `AA:BB:CC:DD:EE:FF`)
+4. Enter it in `./watchctl.sh` → `4) Watch Tools` → `2) Enter / Clear Watch Bluetooth Address Manually` (or pass `--address <ADDR>` on the CLI).
 
 ### 4. PairFree WatchBridge Android App (`android-app/`)
 

@@ -10,8 +10,15 @@ def looks_like_cmf(name: str | None) -> bool:
     return bool(name) and "cmf" in name.lower()
 
 
+def looks_like_cmf_watch(name: str | None) -> bool:
+    n = (name or "").lower()
+    return "cmf watch" in n
+
+
 class Gatt:
     """Same interface as h4.Gatt: write(uuid, data, response) and subscribe(uuid, callback)."""
+
+    dedup_delay = 0.075
 
     def __init__(self, client):
         self.client = client
@@ -39,9 +46,9 @@ async def gatt_over_ble(address: str | None, name: str = NAME, timeout: float = 
     target = address
     if target is None:
         target = await BleakScanner.find_device_by_filter(
-            lambda d, adv: (d.name or adv.local_name or "").lower() == name.lower(), timeout=timeout)
+            lambda d, adv: looks_like_cmf_watch(d.name or adv.local_name), timeout=timeout)
         if target is None:
-            raise ConnectionError(f"no advertisement named {name!r}")
+            raise ConnectionError(f"no CMF Watch BLE advertisement found")
     async with BleakClient(target, timeout=timeout) as client:
         if hasattr(client, "_backend") and hasattr(client._backend, "_acquire_mtu"):
             try:
