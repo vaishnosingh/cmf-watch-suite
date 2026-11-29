@@ -69,7 +69,7 @@ def get_address(required: bool = True) -> str | None:
     if addr or not required:
         return addr
     print(_c(YELLOW, "No watch BLE address saved yet."))
-    entered = ask("Enter watch BLE address (e.g. 3C:B0:ED:45:86:2E) or leave blank to scan")
+    entered = ask("Enter watch BLE address (e.g. AA:BB:CC:DD:EE:FF) or leave blank to scan")
     if entered:
         st["address"] = entered.upper()
         cw.save_state(st)
@@ -493,7 +493,7 @@ def watch_tools_menu() -> None:
             pause()
         elif ch == "2":
             st = load_watch_state()
-            new_addr = ask("Watch BLE address", st.get("address", "3C:B0:ED:45:86:2E"))
+            new_addr = ask("Watch BLE address", st.get("address") or "")
             if new_addr:
                 st["address"] = new_addr.upper()
                 cw.save_state(st)

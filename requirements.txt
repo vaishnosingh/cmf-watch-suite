@@ -1,0 +1,7 @@
+bleak>=3.1.0
+pycryptodome>=3.20
+capstone>=5.0.9
+lz4>=4.4.5
+pillow>=13.0.0
+-e ./tools/tooling
+-e ./tools

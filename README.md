@@ -1,6 +1,6 @@
 # CMF Watch Pro 2 — Unified Suite
 
-A single, self-contained repository for **CMF Watch Pro 2 (`JX402`)** firmware management, unbrick/recovery flashing, Rust watch apps, `.bin` watch faces, and the **PairFree WatchBridge** Android companion app (with GitHub Actions APK builds).
+A complete, self-contained repository for **CMF Watch Pro 2 (`JX402`)** firmware management, recovery/unbrick flashing, Rust watch apps, `.bin` watch faces, and the **PairFree WatchBridge** Android companion app (with automated GitHub Actions APK builds).
 
 ---
 
@@ -8,132 +8,177 @@ A single, self-contained repository for **CMF Watch Pro 2 (`JX402`)** firmware m
 
 ```text
 cmf-watch-suite/
-├── watchctl.sh                     # Main menu-driven controller + CLI entry point
+├── setup.sh                        # Full dependency installer & environment verifier (Python, Rust, LLVM, resvg, BLE)
+├── watchctl.sh                     # Main menu-driven controller & CLI entry point
+├── requirements.txt                # Standard pip requirements for all Python CLI & flashing tools
 ├── .github/workflows/
-│   └── build-android-apk.yml       # GitHub Actions CI: tests + builds PairFree WatchBridge APK
+│   └── build-android-apk.yml       # GitHub Actions CI: unit tests + APK build (debug & unsigned release)
 │
 ├── firmware/
-│   ├── backup-stock/               # Clean official stock backup firmware
-│   │   └── JX402_V1.0.0.73.bin     #   Stock 1.0.0.73 base (CRC verified)
+│   ├── backup-stock/               # Official stock firmware backup
+│   │   └── JX402_V1.0.0.73.bin     #   Clean stock 1.0.0.73 base (CRC verified)
 │   └── custom/                     # Verified working custom firmware + patched app.bin
 │       ├── fw_custom_v2.bin        #   Working custom OTA image (stub v3, contacts/PBAP fix, loader support)
-│       └── app_custom_v2.bin       #   Extracted patched app.bin
+│       └── app_custom_v2.bin       #   Matching patched app.bin
 │
 ├── watch-apps/
-│   ├── prebuilt/                   # Drop ANY .wp2app (or raw .bin) here to flash from menu
+│   ├── prebuilt/                   # Drop ANY .wp2app or .bin watch app here to flash from the menu
 │   │   ├── loader.wp2app           #   Required app loader (install to loader slot first)
 │   │   ├── cmf-buds.wp2app         #   CMF Buds 2 Plus controller (Media / ANC / EQ / Find Buds)
 │   │   ├── v-maps.wp2app           #   Vela Maps watch app
 │   │   └── vela-nav.wp2app         #   Vela Navigation watch app
 │   └── src/                        # Unified Rust Cargo workspace (SDK + cmf-buds + examples)
-│       ├── cmf-buds/               #   CMF Buds 2+ watch app source (editable & buildable)
+│       ├── cmf-buds/               #   CMF Buds 2+ watch app Rust source (editable & buildable)
 │       ├── cmf-wp2-app/            #   WP2 app ABI & runtime crate
 │       ├── cmf-wp2-ui/             #   WP2 LVGL UI toolkit
-│       └── examples/               #   Starter & reference apps + scaffold target for new apps
+│       └── examples/               #   Starter/example apps & template target for creating new apps
 │
 ├── watch-faces/
-│   └── prebuilt/                   # Drop ANY watch face .bin file here to flash from menu
-│       └── singularity.bin         #   Singularity watch face
+│   └── prebuilt/                   # Drop ANY watch face .bin file here to flash from the menu
+│       └── singularity.bin         #   Singularity custom watch face
 │
-├── android-app/                    # PairFree WatchBridge Android app (Kotlin/Compose/Gradle)
+├── android-app/                    # Self-contained PairFree WatchBridge Android app (Kotlin/Compose/Gradle)
 │   ├── app/                        #   Android app + WatchBleLinkAndService + WatchMediaBridge + WatchCallerBridge
 │   ├── core/                       #   Protocol-agnostic Bluetooth core
 │   ├── protocol/                   #   Device protocol definitions (with bundled generated tables)
-│   └── builds/                     #   Local APK output folder (PairFree-WatchBridge-debug.apk)
+│   └── builds/                     #   Prebuilt / local APK output folder
 │
 └── tools/                          # Unified Python + Rust firmware/BLE tooling
+    ├── requirements.txt            #   Tool-local pip requirements
+    ├── pyproject.toml              #   uv / PEP 621 project config
     ├── fw/                         #   Rust stub & loader firmware source (wp2-core, wp2-stub, wp2-loader)
     ├── scripts/                    #   build-fw.sh & build-app.sh
-    ├── src/cmf_watch_utils/        #   BLE OTA client (Linux BlueZ MTU=247 + notify dedup), watch CLI, menu
+    ├── src/cmf_watch_utils/        #   BLE OTA client (MTU=247 + notify dedup), watch CLI, interactive menu
     ├── src/wp2apps/                #   App packer, installer, firmware patcher, OTA image builder
     └── tooling/                    #   fwkit (offline AOTA/ACTH/SDFS/RES inspector & verifier)
 ```
 
 ---
 
+## Installation & Dependencies
+
+### Option A: Automated Setup (Recommended)
+
+Run `./setup.sh` after cloning. It automatically detects what is already installed vs missing:
+
+```bash
+git clone https://github.com/vaishnosingh/cmf-watch-suite.git
+cd cmf-watch-suite
+./setup.sh            # interactive prompts (or ./setup.sh --yes for unattended setup, --check to inspect)
+```
+
+What `./setup.sh` handles:
+1. **Python (`>= 3.12`) & Packages (`requirements.txt`):**
+   - Creates `tools/.venv` using `uv sync` if `uv` is installed, or standard `python3 -m venv` + `pip install -r requirements.txt` if `uv` is not installed.
+2. **Rust Toolchain (works whether Rust is already installed or not):**
+   - If `cargo` / `rustc` are missing, installs Rust via official `rustup` (`https://sh.rustup.rs`).
+   - If Rust is already installed, skips reinstalling Rust and ensures the bare-metal target **`thumbv7em-none-eabi`** is added (`rustup target add thumbv7em-none-eabi`).
+   - *(Note: Rust is only needed if you want to build custom firmware or watch apps from source; flashing prebuilt `.bin` / `.wp2app` files works with Python alone.)*
+3. **LLVM (`llvm-objcopy`):** Checks/installs `llvm` via `apt`, `dnf`, `pacman`, `zypper`, or `brew` (needed to extract flat `.bin` from Rust ELFs).
+4. **`resvg`:** Checks/installs `resvg` (needed when rasterizing `icon.svg` / `widget-icons/*.svg` for watch apps).
+5. **Bluetooth & Optional Android Tools:** Verifies `bluetoothctl` / BlueZ on Linux and checks `adb` / `ANDROID_HOME`.
+
+### Option B: Manual Python Setup (`pip` + `requirements.txt`)
+
+If you only want to flash prebuilt firmwares, apps, and watch faces:
+
+```bash
+python3 -m venv tools/.venv
+tools/.venv/bin/pip install --upgrade pip
+tools/.venv/bin/pip install -r requirements.txt
+```
+
+And to enable building firmware/apps from Rust source later:
+
+```bash
+# If Rust is not installed yet:
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+
+# Whether Rust was just installed or already present:
+rustup target add thumbv7em-none-eabi
+cargo install resvg --locked   # or install via system package manager
+# Plus install 'llvm' via your OS package manager so llvm-objcopy is available
+```
+
+---
+
 ## Quick Start
 
-Launch the interactive menu-driven script:
+Launch the interactive menu-driven suite:
 
 ```bash
 ./watchctl.sh
 ```
 
-On first run, `./watchctl.sh` automatically initializes `tools/.venv` via `uv sync` (no external checkouts or symlinks needed).
-
 ### Direct CLI Shortcuts
 
 ```bash
-./watchctl.sh menu                              # Open interactive menu
-./watchctl.sh ota --image firmware/custom/fw_custom_v2.bin --address 3C:B0:ED:45:86:2E
-./watchctl.sh apps list --address 3C:B0:ED:45:86:2E
-./watchctl.sh apps install watch-apps/prebuilt/cmf-buds.wp2app --address 3C:B0:ED:45:86:2E
-./watchctl.sh watch --address 3C:B0:ED:45:86:2E wf-flash watch-faces/prebuilt/singularity.bin
-./watchctl.sh build-fw 0x10003                  # Build custom firmware from tools/fw/
-./watchctl.sh build-app cmf-buds 1              # Build cmf-buds from Rust source -> prebuilt/
+./watchctl.sh setup                                 # Run dependency installer/check
+./watchctl.sh menu                                  # Launch interactive menu
+./watchctl.sh watch scan                            # Scan nearby BLE watches
+./watchctl.sh watch --address <ADDR> pair           # Pair & save BLE authkey
+./watchctl.sh ota --image firmware/custom/fw_custom_v2.bin --address <ADDR>
+./watchctl.sh apps list --address <ADDR>
+./watchctl.sh apps install watch-apps/prebuilt/loader.wp2app --slot loader --address <ADDR>
+./watchctl.sh apps install watch-apps/prebuilt/cmf-buds.wp2app --address <ADDR>
+./watchctl.sh watch --address <ADDR> wf-flash watch-faces/prebuilt/singularity.bin
+./watchctl.sh build-fw 0x10003                      # Build custom firmware from tools/fw/
+./watchctl.sh build-app cmf-buds 1                  # Build cmf-buds from Rust source -> prebuilt/
 ```
 
 ---
 
 ## Core Workflows
 
-### 1. Flashing Firmware & Unbricking (`Firmware` Menu)
+### 1. Firmware Flashing, Backup & Unbricking (`1) Firmware`)
 
 > **Important:** Turn **OFF Bluetooth on your phone** before flashing over BLE from your computer so the phone does not hijack the connection or rotate the authkey mid-transfer.
 
-- **Option 1 — Flash Custom Working Firmware:** Verifies `firmware/custom/fw_custom_v2.bin` with `fwkit verify` and flashes it cleanly via `ota_client.py` (uses `mtu=247` acquisition and duplicate-notification deduplication on Linux/BlueZ).
-- **Option 2 — Flash Stock Backup Firmware:** Restores stock `firmware/backup-stock/JX402_V1.0.0.73.bin`.
-- **Option 3 — Recovery / Unbrick Mode:** Use this if the watch is stuck on *"Please connect to the app to upgrade again"*:
-  1. Choose **Recommended Recovery (`a`)** to flash `JX402_V1.0.0.73.bin` first and exit the upgrade bootloader loop.
-  2. Once the watch boots normally, flash `fw_custom_v2.bin` (it only pulls the `TEMP.bin` delta, ~1.5 MB).
+- **Flash Custom Working Firmware:** Verifies `firmware/custom/fw_custom_v2.bin` (`fwkit verify`) and flashes it cleanly using `ota_client.py` (with Linux BlueZ `mtu=247` negotiation and duplicate notification deduplication).
+- **Flash Stock Backup Firmware:** Restores `firmware/backup-stock/JX402_V1.0.0.73.bin`.
+- **Recovery / Unbrick Mode:** Use if the watch is stuck on *"Please connect to the app to upgrade again"*:
+  1. Run **Recommended Recovery (`a`)** to flash `JX402_V1.0.0.73.bin` cleanly and exit bootloader mode.
+  2. Flash `fw_custom_v2.bin` (once on `1.0.0.73`, only the `TEMP.bin` delta ~1.5 MB is pulled).
   3. Reinstall `loader.wp2app` and your watch apps from the Watch Apps menu.
-- **Option 4 — Build Custom Firmware:** Compiles `tools/fw/` (`wp2-stub` + `wp2-loader`), patches the stock `app.bin`, packs `firmware/custom/fw_built.bin`, and runs `fwkit verify`.
+- **Build Firmware from Source:** Compiles `tools/fw/` (`wp2-stub` + `wp2-loader`), patches stock `app.bin`, packs `firmware/custom/fw_built.bin` (leaving `fw_custom_v2.bin` untouched), and verifies it with `fwkit verify`.
 
-### 2. Managing, Building & Flashing Watch Apps (`Watch Apps` Menu)
+### 2. Watch Apps (`2) Watch Apps`)
 
-- **Adding downloaded apps:** Drop any `.wp2app` file (or `.bin` file) into `watch-apps/prebuilt/`.
+- **Flashing Prebuilt or Downloaded Apps:** Place any `.wp2app` or `.bin` file into `watch-apps/prebuilt/` (or pass any custom file path in the menu).
   - `.wp2app` packages install directly via `wp2apps install`.
-  - `.bin` files are auto-inspected: if already `WP2A`-wrapped, they flash directly; if raw app binaries, the menu prompts for the matching `--elf`, packs a `.wp2app`, and flashes it.
-- **Flash ALL Essential Apps:** Installs `loader.wp2app` (loader slot) followed by `cmf-buds.wp2app`, `v-maps.wp2app`, and `vela-nav.wp2app`.
-- **Building from Rust source:** Option `6` builds `cmf-buds` or any crate under `watch-apps/src/` with `cargo build --release`, embeds `icon.svg` / `widget-icons/`, packs `.wp2app`, and outputs straight to `watch-apps/prebuilt/`.
-- **Creating a new app:** Option `7` scaffolds a new starter crate in `watch-apps/src/examples/<name>/` and registers it in the Cargo workspace.
+  - `.bin` files are auto-inspected: `WP2A` packages flash directly; raw `.bin` binaries can be packed (`wp2apps pack` with matching `--elf`) and flashed right from the menu.
+- **Flash ALL Essential Apps:** Installs `loader.wp2app` (`--slot loader`), `cmf-buds.wp2app`, `v-maps.wp2app`, and `vela-nav.wp2app`.
+- **Building from Source:** Builds `cmf-buds` or any crate under `watch-apps/src/` using `cargo build --release --target thumbv7em-none-eabi`, embeds icons (`icon.svg` / `widget-icons/`), packs `.wp2app`, and places the result in `watch-apps/prebuilt/`.
+- **Create New App:** Scaffolds a new starter crate in `watch-apps/src/examples/<name>/` and adds it to the Cargo workspace.
 
-### 3. Managing & Flashing Watch Faces (`Watch Faces` Menu)
+### 3. Watch Faces (`3) Watch Faces`)
 
-- Drop any CMF Watch Pro 2 watch face `.bin` file into `watch-faces/prebuilt/`.
-- Option `1` validates the `.bin` header, computes its `dialId`, and flashes it to the watch (append to next free slot with `old-id = 0`, or replace an existing dial ID).
-- Option `2` & `3` list or delete installed custom dial IDs.
+- Drop any CMF Watch Pro 2 watch face `.bin` into `watch-faces/prebuilt/`.
+- Supports validating the embedded watch face name, computing `dialId`, flashing (`old-id = 0` to append or replace an existing dial ID), listing installed dial IDs (`wf-dials`), and deleting custom dials (`wf-delete`).
 
 ### 4. PairFree WatchBridge Android App (`android-app/`)
 
-`android-app/` contains the PairFree Android bridge customized for **CMF Watch Pro 2 ↔ CMF Buds 2 Plus**:
-- **Media Bridge (`WatchMediaBridge`):** Title, artist, playback state, seekbar (`0..1000`), volume, and 48×48 RGB332 album art transfer.
-- **Buds Bridge (`BudsWatchProtocol`):** ANC mode (`ANC / Transparency / Off`), ANC strength, EQ preset, Ultra Bass, Low Latency, Spatial Audio, In-Ear Detection, Find My Buds, battery telemetry.
-- **Caller & Call Bridge (`WatchCallerBridge`):** Contact name lookup + WhatsApp incoming call notification bridging.
+The `android-app/` module contains the PairFree Android app adapted specifically for **CMF Watch Pro 2 ↔ CMF Buds 2 Plus**:
+- **Media Bridge (`WatchMediaBridge`):** Track title/artist, playback state, seekbar (`0..1000`), volume, and 48×48 RGB332 album art.
+- **Buds Control (`BudsWatchProtocol`):** ANC mode (`ANC / Transparency / Off`), ANC strength, EQ preset, Ultra Bass, Low Latency, Spatial Audio, In-Ear Detection, Find My Buds, battery telemetry.
+- **Caller & Call Bridge (`WatchCallerBridge`):** Saved contact name resolution & call notifications.
 
-#### GitHub Actions APK Build
-Pushing to `main`/`master` (touching `android-app/**`) or triggering **Actions → Build PairFree Android Bridge APK → Run workflow** builds and uploads `PairFree-WatchBridge-APK` (`PairFree-WatchBridge-debug.apk` and `PairFree-WatchBridge-release-unsigned.apk`).
+#### Automated APK Builds with GitHub Actions
+Push changes or trigger **GitHub Actions → `Build PairFree Android Bridge APK` → `Run workflow`** (`.github/workflows/build-android-apk.yml`). It runs `:app:testDebugUnitTest`, `:app:assembleDebug`, and `:app:assembleRelease` and uploads `PairFree-WatchBridge-debug.apk` and `PairFree-WatchBridge-release-unsigned.apk` as downloadable artifacts.
 
-#### Local APK Build & Install
+#### Local Android Build & Phone Setup
 From `./watchctl.sh` → **5) Android App**:
-1. Build Debug APK (`./gradlew :app:assembleDebug`)
+1. Build Debug APK locally (`./gradlew :app:assembleDebug`)
 2. Run WatchBridge unit tests (`./gradlew :app:testDebugUnitTest`)
 3. Install APK via ADB (`adb install -r android-app/builds/PairFree-WatchBridge-debug.apk`)
-4. Grant runtime permissions (`READ_CONTACTS`, `READ_PHONE_STATE`, `READ_CALL_LOG`, `POST_NOTIFICATIONS`) & open **Notification Access** on phone to enable PairFree.
-
----
-
-## Requirements
-
-- **Linux / macOS** with Python `>= 3.12`, [`uv`](https://docs.astral.sh/uv/), and Bluetooth (BlueZ on Linux)
-- **For building firmware & Rust watch apps:** Rust (`thumbv7em-none-eabi` target), `llvm-objcopy`, `resvg`
-- **For building/installing Android APK locally:** JDK 21, Android SDK (`platform-37`), `adb`
+4. Grant permissions (`READ_CONTACTS`, `READ_PHONE_STATE`, `READ_CALL_LOG`, `POST_NOTIFICATIONS`) & enable **Settings → Notifications → Notification access → PairFree**.
 
 ---
 
 ## Troubleshooting
 
-- **Watch stuck on `"Please connect to the app to upgrade again"`:** Use `Firmware -> 3) Recovery / Unbrick Mode -> a)` with phone Bluetooth **OFF**.
-- **OTA fails at `INIT2` (`no A040`):** Your saved BLE `authkey` is stale because the phone re-paired. Run `Watch Tools -> 3) Pair Watch & Save Fresh Authkey`.
-- **Apps don't appear after firmware flash:** Custom firmware wipes or resets the loader if flashing stock; always reinstall `watch-apps/prebuilt/loader.wp2app` first (`--slot loader`), then your `.wp2app` packages.
-- **WatchBridge not showing notifications/calls:** On your phone, enable **Settings → Notifications → Notification access → PairFree** and allow Contacts/Phone permissions.
+- **Watch stuck on *"Please connect to the app to upgrade again"*:** Use `1) Firmware -> 3) Recovery / Unbrick Mode -> a)` with phone Bluetooth **OFF**.
+- **OTA disconnects at `INIT2` (`no A040`):** Your saved BLE `authkey` is stale because the phone re-paired. Run `4) Watch Tools -> 3) Pair Watch & Save Fresh Authkey`.
+- **Apps missing after firmware flash:** Always install `watch-apps/prebuilt/loader.wp2app` (`--slot loader`) first, then install your apps.
+- **Missing track/call metadata on watch:** Enable **Notification access** for PairFree on your phone and allow Contacts/Phone permissions.
