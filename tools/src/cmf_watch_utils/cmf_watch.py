@@ -8,6 +8,7 @@ import sys
 import time
 import zlib
 from datetime import datetime
+from pathlib import Path
 
 from .maputil import write_map
 from .paths import TOOLS_DIR
@@ -154,11 +155,19 @@ def to_int(text):
     return int(text, 16) if text.startswith("0x") else int(text)
 
 
+class WatchfaceRejected(RuntimeError):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
 class Watch:
-    def __init__(self, name_prefix=DEFAULT_NAME_PREFIX, address=None, verbose=True):
+    def __init__(self, name_prefix=DEFAULT_NAME_PREFIX, address=None, verbose=True, auto_fallback=True):
         self.name_prefix = (name_prefix,) if isinstance(name_prefix, str) else tuple(name_prefix)
         self.address = address
+        self.connected_address = address
         self.verbose = verbose
+        self.auto_fallback = auto_fallback
         self.client = None
         self.key = None
         self.parser = FrameParser()
@@ -178,11 +187,16 @@ class Watch:
         wanted = self.address or " or ".join(repr(n) for n in self.name_prefix)
         self.log(f"scanning {timeout}s for {wanted} ...")
         devices = await BleakScanner.discover(timeout=timeout)
+        if self.address:
+            for d in devices:
+                if (d.address or "").upper() == self.address.upper():
+                    return d
+            if not self.auto_fallback:
+                return None
+            self.log(f"saved address {self.address} not seen; matching by name ...")
         for d in devices:
             nm = d.name or ""
-            if self.address and d.address.upper() == self.address.upper():
-                return d
-            if not self.address and matches_name(nm, self.name_prefix):
+            if matches_name(nm, self.name_prefix):
                 return d
         if self.verbose:
             for d in sorted(devices, key=lambda x: (x.name or "")):
@@ -192,31 +206,52 @@ class Watch:
     async def connect(self, timeout=10.0):
         dev = await self.find(timeout)
         if dev is None:
-            raise SystemExit("watch not found; run `scan` and pass --address")
+            raise SystemExit("watch not found; make sure watch Bluetooth is on and nearby")
+        self.connected_address = dev.address
         self.log(f"connecting {dev.address} {dev.name} ...")
         self.client = BleakClient(dev, timeout=30.0)
         await self.client.connect()
-        self.log(f"connected={self.client.is_connected}")
+        if hasattr(self.client, "_backend") and hasattr(self.client._backend, "_acquire_mtu"):
+            try:
+                await self.client._backend._acquire_mtu()
+            except Exception:
+                pass
+        self.log(f"connected={self.client.is_connected} mtu={getattr(self.client, 'mtu_size', None)}")
         await self.attach()
         return dev
 
     async def attach(self):
         notify = getattr(self.client, "start_notify", None) or self.client.start_notification
+        last_seen = {}
+
+        def _dedup(tag, b):
+            now = time.monotonic()
+            prev = last_seen.get(tag)
+            if prev and prev[0] == b and (now - prev[1]) < 0.08:
+                return True
+            last_seen[tag] = (b, now)
+            return False
 
         def on_cmd(_, d):
             b = bytes(d)
+            if _dedup("cmd", b):
+                return
             if self.verbose:
                 print(f"  <cmd raw> {b.hex()}", flush=True)
             self.rx.put_nowait(b)
 
         def on_sh(_, d):
             b = bytes(d)
+            if _dedup("sh", b):
+                return
             if self.verbose:
                 print(f"  <shell raw> {b!r}", flush=True)
             self.shell.put_nowait(b)
 
         def on_data(_, d):
             b = bytes(d)
+            if _dedup("data", b):
+                return
             if self.verbose:
                 print(f"  <data raw> {b.hex()}", flush=True)
             self.data.put_nowait(b)
@@ -522,7 +557,7 @@ class Watch:
             if code == 0x0A:
                 hint = (" (no free slot / unknown old_wf_id)" if new_id
                         else " (watch refused the delete request)")
-            raise RuntimeError(f"wf init2 rejected: {code!r}{hint}")
+            raise WatchfaceRejected(code, f"wf init2 rejected: {code!r}{hint}")
 
         sent = 0
         while True:
@@ -575,6 +610,31 @@ async def cmd_info(args):
         await w.disconnect()
 
 
+def update_state(**fields):
+    st = load_state()
+    for k, v in fields.items():
+        if v is not None:
+            st[k] = v
+    save_state(st)
+    return st
+
+
+def record_watchface(new_id, name, file_name=None):
+    st = load_state()
+    wfs = dict(st.get("watchfaces") or {})
+    wfs[str(new_id)] = {"id": int(new_id), "name": name, "file": file_name or ""}
+    st["watchfaces"] = wfs
+    save_state(st)
+
+
+def forget_watchface(dial_id_val):
+    st = load_state()
+    wfs = dict(st.get("watchfaces") or {})
+    if wfs.pop(str(dial_id_val), None) is not None:
+        st["watchfaces"] = wfs
+        save_state(st)
+
+
 async def cmd_pair(args):
     w = Watch(address=args.address)
     await w.connect(args.timeout)
@@ -588,7 +648,11 @@ async def cmd_pair(args):
             print(f"BATTERY[{c1:#06x},{c2:#06x}]:", b.hex(), repr(b.decode("latin1", "replace")))
         print("authkey =", w.authkey.hex())
         print("sessionKey =", w.key.hex())
-        save_state({"address": args.address or "", "secret": (w.secret or b"").hex(), "authkey": w.authkey.hex()})
+        update_state(
+            address=w.connected_address or args.address or None,
+            secret=(w.secret or b"").hex() or None,
+            authkey=w.authkey.hex(),
+        )
         print("saved state ->", STATE_PATH)
     finally:
         await w.disconnect()
@@ -601,11 +665,17 @@ async def ensure_session(w, args):
         try:
             print("reconnecting with stored authkey ...")
             await w.reconnect(bytes.fromhex(ak))
+            if w.connected_address and w.connected_address != st.get("address"):
+                update_state(address=w.connected_address)
             return
         except SystemExit as e:
             print("reconnect failed:", e, "-> full pair")
     await w.handshake()
-    save_state({"address": w.address or "", "secret": w.secret.hex(), "authkey": w.authkey.hex()})
+    update_state(
+        address=w.connected_address or w.address or None,
+        secret=w.secret.hex() if w.secret else None,
+        authkey=w.authkey.hex(),
+    )
 
 
 def parse_activity(frames):
@@ -1416,49 +1486,252 @@ async def cmd_wf_dials(args):
         await w.disconnect()
 
 
-async def cmd_wf_flash(args):
-    data = open(args.file, "rb").read()
+def _print_wf_progress(done_bytes, total_bytes, pct):
+    width = 28
+    filled = int(width * pct / 100)
+    bar = "#" * filled + "-" * (width - filled)
+    sys.stdout.write(f"\r  Uploading [{bar}] {pct:3d}% ({done_bytes // 1024}/{total_bytes // 1024} KB)")
+    sys.stdout.flush()
+    if done_bytes >= total_bytes or pct >= 100:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
+async def _collect_installed_dials(w, wait_s=1.2):
+    frames = list(w.seen) + await w.collect_all(wait_s)
+    payloads = [b for _c1, c2, b in frames if c2 == 0xA055]
+    if not payloads:
+        return {"count": 0, "capacity": WF_CAPACITY, "ids": []}
+    return parse_a055(payloads[-1])
+
+
+def _known_watchface_candidates(listed_ids, exclude_id=None):
+    """Collect candidate dial IDs + friendly names from 0xA055, saved state, and local prebuilt .bin files."""
+    candidates = {}
+    st = load_state()
+    saved_wfs = st.get("watchfaces") or {}
+    for k, info in saved_wfs.items():
+        try:
+            did = int(k)
+        except Exception:
+            continue
+        if did == exclude_id:
+            continue
+        candidates[did] = f"{info.get('name', 'Custom')} (saved: {info.get('file') or 'watchface'})"
+
+    wf_dir = Path(__file__).resolve().parents[3] / "watch-faces" / "prebuilt"
+    if wf_dir.is_dir():
+        for p in sorted(wf_dir.glob("*.bin")):
+            try:
+                nm = Watch.wf_validate(p.read_bytes())
+                did = dial_id(nm)
+                if did != exclude_id and did not in candidates:
+                    candidates[did] = f"{nm} (from {p.name})"
+            except Exception:
+                pass
+
+    for did in listed_ids:
+        if did != exclude_id and did not in candidates:
+            candidates[did] = "Installed watch face (reported by watch)"
+
+    return [(did, label) for did, label in candidates.items()]
+
+
+def _prompt_delete_watchface(listed_ids, exclude_id):
+    print("\nWatch face storage is full (all slots occupied).")
+    print("Delete an existing watch face to free space for this install:")
+    cands = _known_watchface_candidates(listed_ids, exclude_id=exclude_id)
+    for idx, (did, label) in enumerate(cands, 1):
+        print(f"  {idx}) {label}  [id={did} / 0x{did:08x}]")
+    print("  m) Enter a dial ID manually (decimal or 0x...)")
+    print("  0) Cancel")
+    try:
+        choice = input("Choose watch face to delete [0]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+    if not choice or choice == "0":
+        return None
+    if choice.lower() == "m":
+        try:
+            raw = input("Dial ID to delete (decimal or 0x...): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        return to_int(raw) if raw else None
+    if choice.isdigit() and 1 <= int(choice) <= len(cands):
+        return cands[int(choice) - 1][0]
+    print("Invalid choice.")
+    return None
+
+
+async def smart_wf_flash(file_path, address=None, old_id="auto", seed=None,
+                         ack_timeout=30.0, timeout=10.0, repair=False, dry_run=False,
+                         interactive=True):
+    """Fluid watchface flasher: auto-scan -> connect -> auto-replace matching ID -> prompt delete if full."""
+    path = Path(file_path)
+    data = path.read_bytes()
     name = Watch.wf_validate(data)
-    new_id = dial_id(args.seed or name)
-    init2 = bytes([3]) + struct.pack("<III", args.old_id & 0xFFFFFFFF, new_id, len(data))
-    print(f"file={args.file} bytes={len(data)} name={name!r} dialId={new_id} (0x{new_id:08x})")
-    print(f"init2={init2.hex()}  old_wf_id={args.old_id} "
-          f"({'append' if args.old_id == 0 else 'replace'})")
-    if args.dry_run:
+    new_id = dial_id(seed or name)
+    print(f"Watch face: {name!r} | File: {path.name} ({len(data) / 1024:.1f} KB) | dialId={new_id} (0x{new_id:08x})")
+    if dry_run:
         print("dry run: no BLE")
         return
-    w = Watch(address=args.address)
-    await w.connect(args.timeout)
+
+    st = load_state()
+    target_addr = address or st.get("address") or None
+    w = Watch(address=target_addr, verbose=False, auto_fallback=True)
+    print(f"Scanning & connecting to watch ({target_addr or 'auto-detect'})...")
+    dev = await w.connect(timeout)
+    print(f"Connected: {dev.name or 'CMF Watch'} ({dev.address})")
+
     try:
-        await ensure_session(w, args)
-        code, new_id, name, sent = await w.wf_upload(
-            data, old_id=args.old_id, seed=args.seed, timeout=args.ack_timeout)
+        args_ns = argparse.Namespace(repair=repair)
+        await ensure_session(w, args_ns)
+        dials = await _collect_installed_dials(w, wait_s=1.2)
+        listed_ids = dials.get("ids", [])
+        print(f"Watch slots: {dials.get('count', '?')}/{dials.get('capacity', WF_CAPACITY)} | listed IDs={len(listed_ids)}")
+
+        async def _try_upload(try_old_id):
+            mode = "append" if try_old_id == 0 else f"replace 0x{try_old_id:08x}"
+            print(f"Starting transfer ({mode})...")
+            return await w.wf_upload(
+                data,
+                old_id=try_old_id,
+                seed=seed,
+                timeout=ack_timeout,
+                progress=_print_wf_progress,
+            )
+
+        if old_id != "auto":
+            chosen_old = to_int(str(old_id))
+            code, _, _, sent = await _try_upload(chosen_old)
+            if code == 1:
+                record_watchface(new_id, name, path.name)
+                print(f"OK: installed {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
+                return
+            raise SystemExit(f"watchface flash failed: code={code!r}")
+
+        # Auto mode:
+        # 1) If watch explicitly lists new_id in 0xA055, replace it directly.
+        if new_id in listed_ids:
+            print(f"Found matching watch face ID (0x{new_id:08x}) on watch -> replacing automatically...")
+            code, _, _, sent = await _try_upload(new_id)
+            if code == 1:
+                record_watchface(new_id, name, path.name)
+                print(f"OK: replaced {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
+                return
+            raise SystemExit(f"watchface replace failed: code={code!r}")
+
+        # 2) Try append (old_id=0).
+        try:
+            code, _, _, sent = await _try_upload(0)
+        except WatchfaceRejected as exc:
+            code = exc.code
+            sent = 0
+
         if code == 1:
-            print(f"OK: installed {name!r} id={new_id} ({sent}/{len(data)} bytes)")
-        elif code == 0x0A:
-            raise SystemExit("watch stored the face but did not activate it (0x0A): "
-                             "all 6 slots full or stale old_wf_id")
-        else:
-            raise SystemExit(f"watchface flash failed: {code!r}")
+            record_watchface(new_id, name, path.name)
+            print(f"OK: installed {name!r} (id={new_id}, {sent}/{len(data)} bytes)")
+            return
+
+        # 3) On 0x0A, Watch Pro 2 may omit an already side-loaded face from 0xA055; try replacing new_id first.
+        if code == 0x0A:
+            print(f"Append rejected (0x0A). Checking if same watch face ID (0x{new_id:08x}) is already installed...")
+            try:
+                code2, _, _, sent2 = await _try_upload(new_id)
+            except WatchfaceRejected as exc:
+                code2 = exc.code
+                sent2 = 0
+            if code2 == 1:
+                record_watchface(new_id, name, path.name)
+                print(f"OK: found matching ID and replaced {name!r} ({sent2}/{len(data)} bytes)")
+                return
+
+            # 4) Still 0x0A -> slots are genuinely full. Prompt user to delete one and immediately retry!
+            if code2 == 0x0A:
+                if not interactive or not sys.stdin.isatty():
+                    raise SystemExit(
+                        "No free watch face space left on the watch (all slots full). "
+                        "Delete a watch face first (wf-delete) and retry."
+                    )
+                while True:
+                    del_id = _prompt_delete_watchface(listed_ids, exclude_id=new_id)
+                    if del_id is None:
+                        raise SystemExit("Cancelled: free a watch face slot and try again.")
+                    print(f"Deleting watch face id={del_id} (0x{del_id:08x})...")
+                    try:
+                        dcode, _, _, _ = await w.wf_upload(
+                            data,
+                            old_id=del_id,
+                            new_id=0,
+                            timeout=ack_timeout,
+                            progress=_print_wf_progress,
+                        )
+                    except WatchfaceRejected as exc:
+                        dcode = exc.code
+                    if dcode != 1:
+                        print(f"Watch rejected delete for 0x{del_id:08x} (code={dcode!r}); choose another.")
+                        continue
+                    forget_watchface(del_id)
+                    if del_id in listed_ids:
+                        listed_ids.remove(del_id)
+                    print(f"Deleted 0x{del_id:08x}. Now flashing {name!r}...")
+                    try:
+                        fcode, _, _, fsent = await _try_upload(0)
+                    except WatchfaceRejected as exc:
+                        fcode = exc.code
+                        fsent = 0
+                    if fcode == 1:
+                        record_watchface(new_id, name, path.name)
+                        print(f"OK: installed {name!r} (id={new_id}, {fsent}/{len(data)} bytes)")
+                        return
+                    if fcode != 0x0A:
+                        raise SystemExit(f"watchface flash failed after delete: {fcode!r}")
+        raise SystemExit(f"watchface flash failed: {code!r}")
     finally:
         await w.disconnect()
 
 
+async def cmd_wf_flash(args):
+    file_path = args.file or args.file_pos
+    if not file_path:
+        raise SystemExit("pass a watchface .bin file path (e.g. wf-flash <file.bin>)")
+    await smart_wf_flash(
+        file_path=file_path,
+        address=args.address,
+        old_id=args.old_id,
+        seed=args.seed,
+        ack_timeout=args.ack_timeout,
+        timeout=args.timeout,
+        repair=args.repair,
+        dry_run=args.dry_run,
+        interactive=sys.stdin.isatty(),
+    )
+
+
 async def cmd_wf_delete(args):
-    data = open(args.file, "rb").read()
-    name = Watch.wf_validate(data)
-    print(f"file={args.file} bytes={len(data)} (payload is only a transfer filler)")
+    file_path = args.file
+    if not file_path:
+        wf_dir = Path(__file__).resolve().parents[3] / "watch-faces" / "prebuilt"
+        bins = sorted(wf_dir.glob("*.bin")) if wf_dir.is_dir() else []
+        if not bins:
+            raise SystemExit("pass --file <valid_watchface.bin> as transfer filler")
+        file_path = str(bins[0])
+    data = open(file_path, "rb").read()
+    Watch.wf_validate(data)
     print(f"delete dial id={args.id} (0x{args.id & 0xFFFFFFFF:08x})")
     if args.dry_run:
         print("dry run: no BLE")
         return
-    w = Watch(address=args.address)
+    st = load_state()
+    w = Watch(address=args.address or st.get("address") or None, verbose=False, auto_fallback=True)
     await w.connect(args.timeout)
     try:
         await ensure_session(w, args)
         code, _, _, sent = await w.wf_upload(
-            data, old_id=args.id, new_id=0, timeout=args.ack_timeout)
+            data, old_id=args.id, new_id=0, timeout=args.ack_timeout, progress=_print_wf_progress)
         if code == 1:
+            forget_watchface(args.id)
             print(f"OK: dial {args.id} (0x{args.id & 0xFFFFFFFF:08x}) deleted "
                   f"({sent}/{len(data)} filler bytes)")
         elif code == 0x0A:
@@ -1504,9 +1777,10 @@ def main():
     p.add_argument("--repair", action="store_true")
     p.set_defaults(fn=cmd_wf_dials)
     p = sub.add_parser("wf-flash")
-    p.add_argument("--file", required=True)
-    p.add_argument("--old-id", type=to_int, default=0,
-                   help="installed dial id to overwrite; 0 = append to a free slot")
+    p.add_argument("file_pos", nargs="?", help="watchface .bin file path")
+    p.add_argument("--file", help="watchface .bin file path")
+    p.add_argument("--old-id", default="auto",
+                   help="dial id to replace, '0' to append, or 'auto' (default: auto-replace matching ID or prompt if full)")
     p.add_argument("--seed", help="dial-id seed (defaults to the name inside the file)")
     p.add_argument("--ack-timeout", type=float, default=30.0)
     p.add_argument("--dry-run", action="store_true")
@@ -1515,8 +1789,7 @@ def main():
     p = sub.add_parser("wf-delete")
     p.add_argument("--id", type=to_int, required=True,
                    help="installed dial id to delete (new_wf_id is sent as 0)")
-    p.add_argument("--file", required=True,
-                   help="any valid .wfdl; only used as the upload filler")
+    p.add_argument("--file", help="any valid .bin (auto-detected from watch-faces/prebuilt if omitted)")
     p.add_argument("--ack-timeout", type=float, default=30.0)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_wf_delete)

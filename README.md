@@ -122,7 +122,7 @@ Launch the interactive menu-driven suite:
 ./watchctl.sh apps list --address <ADDR>
 ./watchctl.sh apps install watch-apps/prebuilt/loader.wp2app --slot loader --address <ADDR>
 ./watchctl.sh apps install watch-apps/prebuilt/cmf-buds.wp2app --address <ADDR>
-./watchctl.sh watch --address <ADDR> wf-flash watch-faces/prebuilt/singularity.bin
+./watchctl.sh watch wf-flash watch-faces/prebuilt/singularity.bin   # Auto-scan, connect & flash/replace watchface
 ./watchctl.sh build-fw 0x10003                      # Build custom firmware from tools/fw/
 ./watchctl.sh build-app cmf-buds 1                  # Build cmf-buds from Rust source -> prebuilt/
 ```
@@ -155,7 +155,10 @@ Launch the interactive menu-driven suite:
 ### 3. Watch Faces (`3) Watch Faces`)
 
 - Drop any CMF Watch Pro 2 watch face `.bin` into `watch-faces/prebuilt/`.
-- Supports validating the embedded watch face name, computing `dialId`, flashing (`old-id = 0` to append or replace an existing dial ID), listing installed dial IDs (`wf-dials`), and deleting custom dials (`wf-delete`).
+- Option `1` automatically **scans for the watch, connects over BLE, validates the `.bin`, and checks installed dial IDs**:
+  - If the same watch face ID is already present on the watch, it **replaces it automatically**.
+  - If watch face storage is full (all 6 custom slots occupied), it **prompts you to delete an existing watch face right in-place** to free space and immediately flashes the new face.
+- Option `2` & `3` list or delete installed custom dial IDs.
 
 ### 4. PairFree WatchBridge Android App (`android-app/`)
 

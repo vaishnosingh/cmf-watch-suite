@@ -441,38 +441,48 @@ def watch_apps_menu() -> None:
 def watch_faces_menu() -> None:
     while True:
         print(_c(BOLD + CYAN, "\n--- WATCH FACES MENU (.bin) ---"))
-        print("  1) Flash a Watch Face (.bin from watch-faces/prebuilt/ or custom path)")
+        print("  1) Flash a Watch Face (auto-scan -> connect -> auto-replace / free space)")
         print("  2) List Installed Watch Face IDs on Watch")
-        print("  3) Delete a Watch Face by Dial ID")
+        print("  3) Delete a Watch Face")
         print("  0) Back")
         ch = ask("Choice", "0")
         if ch == "1":
-            addr = get_address()
-            if addr:
-                wf = pick_file(WATCH_FACES_PREBUILT, (".bin",), "watch faces (.bin)")
-                if wf:
-                    try:
-                        name = cw.Watch.wf_validate(wf.read_bytes())
-                        print(_c(GREEN, f"Validated watch face name: {name!r} -> dialId={cw.dial_id(name)}"))
-                    except Exception as exc:
-                        print(_c(RED, f"Invalid watch face .bin: {exc}"))
-                        pause()
-                        continue
-                    old_id = ask("Old dial ID to replace (0 = append to next free slot)", "0")
-                    run_cmf_watch(["--address", addr, "wf-flash", str(wf), "--old-id", old_id])
+            wf = pick_file(WATCH_FACES_PREBUILT, (".bin",), "watch faces (.bin)")
+            if wf:
+                addr = get_address(required=False)
+                addr_args = ["--address", addr] if addr else []
+                run_cmf_watch([*addr_args, "wf-flash", str(wf), "--old-id", "auto"])
             pause()
         elif ch == "2":
-            addr = get_address()
-            if addr:
-                run_cmf_watch(["--address", addr, "wf-dials"])
+            addr = get_address(required=False)
+            addr_args = ["--address", addr] if addr else []
+            run_cmf_watch([*addr_args, "wf-dials"])
             pause()
         elif ch == "3":
-            addr = get_address()
-            if addr:
+            addr = get_address(required=False)
+            addr_args = ["--address", addr] if addr else []
+            cands = cw._known_watchface_candidates([])
+            if cands:
+                print(_c(BOLD, "\nKnown / previously flashed watch faces:"))
+                for i, (did, label) in enumerate(cands, 1):
+                    print(f"  {i}) {label}  [id={did} / 0x{did:08x}]")
+                print("  m) Enter dial ID manually")
+                print("  0) Cancel")
+                sel = ask("Choose watch face to delete", "0")
+                if sel in ("0", ""):
+                    continue
+                if sel.isdigit() and 1 <= int(sel) <= len(cands):
+                    dial_id_val = str(cands[int(sel) - 1][0])
+                elif sel.lower() == "m":
+                    dial_id_val = ask("Dial ID to delete (decimal or 0x... hex)")
+                else:
+                    print(_c(RED, "Invalid selection."))
+                    pause()
+                    continue
+            else:
                 dial_id_val = ask("Dial ID to delete (decimal or 0x... hex)")
-                filler = pick_file(WATCH_FACES_PREBUILT, (".bin",), "any valid .bin (protocol filler)")
-                if dial_id_val and filler:
-                    run_cmf_watch(["--address", addr, "wf-delete", "--id", dial_id_val, "--file", str(filler)])
+            if dial_id_val:
+                run_cmf_watch([*addr_args, "wf-delete", "--id", dial_id_val])
             pause()
         elif ch == "0":
             return
