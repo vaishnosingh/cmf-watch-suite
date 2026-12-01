@@ -401,7 +401,10 @@ def _patched_value(n: Node, offs: list[int], resources: list[Resource]) -> bytes
                 struct.pack_into("<I", val, p + 7 + 4 * (k - 1), offs[i])
         else:
             for k, i in enumerate(images):
-                struct.pack_into("<H", val, p + 7 + 2 * k, len(resources[i].data) + 8)
+                blk = len(resources[i].data) + 8
+                if blk > 0xFFFF and k < len(images) - 1:
+                    raise ValueError("resource %d block size %d exceeds 65535 for ref kind %#x" % (i, blk, n.ref.kind))
+                struct.pack_into("<H", val, p + 7 + 2 * k, blk & 0xFFFF)
     return bytes(val)
 
 

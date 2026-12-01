@@ -17,6 +17,7 @@ FIRMWARE_CUSTOM_DIR = REPO_ROOT / "firmware" / "custom"
 WATCH_APPS_PREBUILT = REPO_ROOT / "watch-apps" / "prebuilt"
 WATCH_APPS_SRC = REPO_ROOT / "watch-apps" / "src"
 WATCH_FACES_PREBUILT = REPO_ROOT / "watch-faces" / "prebuilt"
+WATCH_FACES_PROJECTS = REPO_ROOT / "watch-faces" / "projects"
 ANDROID_DIR = REPO_ROOT / "android-app"
 ANDROID_BUILDS = ANDROID_DIR / "builds"
 SCRIPTS_DIR = TOOLS_DIR / "scripts"
@@ -458,10 +459,14 @@ def enter_manual_ble_address() -> str | None:
 
 def watch_faces_menu() -> None:
     while True:
-        print(_c(BOLD + CYAN, "\n--- WATCH FACES MENU (.bin) ---"))
+        print(_c(BOLD + CYAN, "\n--- WATCH FACES MENU (.bin & High-Level Studio) ---"))
         print("  1) Flash a Watch Face (auto-scan -> choose slot position -> add or replace)")
         print("  2) List Installed Watch Face IDs on Watch")
         print("  3) Delete a Watch Face")
+        print("  4) Decompile a .bin Watch Face -> High-Level watchface.py + PNGs")
+        print("  5) Decompile ALL prebuilt .bin Watch Faces -> watch-faces/projects/")
+        print("  6) Compile a High-Level Project (watchface.py) -> prebuilt/.bin")
+        print("  7) Compile ALL High-Level Projects -> prebuilt/.bin")
         print("  0) Back")
         ch = ask("Choice", "0")
         if ch == "1":
@@ -501,6 +506,30 @@ def watch_faces_menu() -> None:
                 dial_id_val = ask("Dial ID to delete (decimal or 0x... hex)")
             if dial_id_val:
                 run_cmf_watch([*addr_args, "wf-delete", "--id", dial_id_val])
+            pause()
+        elif ch == "4":
+            wf = pick_file(WATCH_FACES_PREBUILT, (".bin",), "watch faces (.bin)")
+            if wf:
+                run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_lang", "decompile", str(wf)], cwd=TOOLS_DIR)
+            pause()
+        elif ch == "5":
+            run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_lang", "decompile", "--all"], cwd=TOOLS_DIR)
+            pause()
+        elif ch == "6":
+            projs = sorted(p for p in WATCH_FACES_PROJECTS.iterdir() if p.is_dir() and (p / "watchface.py").is_file()) if WATCH_FACES_PROJECTS.is_dir() else []
+            if not projs:
+                print(_c(YELLOW, f"No watchface projects found in {WATCH_FACES_PROJECTS}. Run option 4 or 5 first."))
+            else:
+                print(_c(BOLD, "\nAvailable Watch Face Projects:"))
+                for i, p in enumerate(projs, 1):
+                    print(f"  {i}) {p.name}")
+                print("  0) Cancel")
+                sel = ask("Choose project to compile", "0")
+                if sel.isdigit() and 1 <= int(sel) <= len(projs):
+                    run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_lang", "compile", str(projs[int(sel) - 1])], cwd=TOOLS_DIR)
+            pause()
+        elif ch == "7":
+            run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_lang", "compile", "--all"], cwd=TOOLS_DIR)
             pause()
         elif ch == "0":
             return
