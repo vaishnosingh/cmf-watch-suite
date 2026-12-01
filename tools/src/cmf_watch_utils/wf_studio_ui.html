@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CMF Watchface Studio &amp; Control Center</title>
+<style>
+  :root {
+    --bg: #0c0f16;
+    --panel: #141923;
+    --panel2: #1b2230;
+    --border: #283246;
+    --text: #e8eef7;
+    --muted: #8b97ad;
+    --accent: #83d66a;
+    --accent-dim: rgba(131, 214, 106, 0.14);
+    --danger: #f06262;
+    --warn: #f5b942;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column;
+    font-size: 13px;
+  }
+  header {
+    min-height: 54px; background: var(--panel); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; gap: 10px; flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, select, input, textarea {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 9px; font-size: 12px; font-family: inherit;
+  }
+  input[type="color"] { padding: 1px 2px; height: 28px; cursor: pointer; }
+  button { cursor: pointer; font-weight: 500; transition: 0.15s; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #0b1209; border-color: var(--accent); font-weight: 700; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.warn { border-color: var(--warn); color: var(--warn); }
+  button.danger { color: var(--danger); border-color: rgba(240,98,98,0.35); }
+  button.danger:hover { background: rgba(240,98,98,0.12); border-color: var(--danger); }
+  button.sm { padding: 3px 7px; font-size: 11px; }
+
+  .workspace {
+    flex: 1; display: grid; grid-template-columns: 295px 1fr 390px;
+    height: calc(100vh - 54px); min-height: 0;
+  }
+  @media (max-width: 1120px) {
+    .workspace { grid-template-columns: 260px 1fr 330px; }
+  }
+  @media (max-width: 900px) {
+    .workspace { grid-template-columns: 1fr; height: auto; }
+    .sidebar, .inspector { border: none !important; border-bottom: 1px solid var(--border) !important; max-height: 480px; }
+  }
+  .sidebar, .inspector {
+    background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; overflow-y: auto;
+  }
+  .inspector { border-right: none; border-left: 1px solid var(--border); }
+  .section { padding: 11px 12px; border-bottom: 1px solid var(--border); }
+  .section-title {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  }
+  .list-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 5px;
+    padding: 5px 8px; border-radius: 6px; cursor: pointer; margin-bottom: 3px;
+    border: 1px solid transparent;
+  }
+  .list-item:hover { background: var(--panel2); }
+  .list-item.active { background: var(--accent-dim); border-color: var(--accent); }
+  .list-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
+
+  .center {
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    padding: 12px; overflow-y: auto; gap: 10px;
+    background: radial-gradient(circle at center, #151b28 0%, #0a0d13 100%);
+  }
+  .sim-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px;
+    max-width: 100%;
+  }
+  .sim-bar label { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
+  .bezel {
+    border-radius: 50%; padding: 10px;
+    background: linear-gradient(145deg, #252c3d, #0f131b);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.65), inset 0 0 0 2px #343e54;
+    display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  canvas#wfCanvas {
+    border-radius: 50%; background: #000; cursor: crosshair; display: block;
+  }
+
+  .tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--panel2); flex-shrink: 0; }
+  .tab {
+    flex: 1; text-align: center; padding: 9px 6px; cursor: pointer; font-weight: 600; font-size: 12px;
+    color: var(--muted); border-bottom: 2px solid transparent;
+  }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--panel); }
+  .tab-body { padding: 12px; flex: 1; overflow-y: auto; display: none; }
+  .tab-body.active { display: block; }
+
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .form-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  .field input, .field select, .field textarea { width: 100%; }
+
+  .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+  .asset-card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px;
+    display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center;
+  }
+  .asset-card img {
+    width: 58px; height: 58px; object-fit: contain;
+    background: repeating-conic-gradient(#222 0% 25%, #2b2b2b 0% 50%) 50% / 12px 12px;
+    border-radius: 4px;
+  }
+  .asset-card .aname { font-size: 10px; color: var(--muted); word-break: break-all; }
+
+  .card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px;
+  }
+  .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+  /* Watch & Firmware Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(5, 8, 13, 0.78); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 1000; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    width: min(980px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 24px 80px rgba(0,0,0,0.7);
+  }
+  .modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between;
+    background: var(--panel2);
+  }
+  .modal-body { padding: 14px; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 780px) { .modal-body { grid-template-columns: 1fr; } }
+  pre.console {
+    background: #080a0f; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-family: ui-monospace, monospace; font-size: 11px; color: #bfe8b5;
+    max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 0;
+  }
+
+  .toast {
+    position: fixed; bottom: 16px; right: 16px; background: var(--panel2); border: 1px solid var(--accent);
+    padding: 10px 14px; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,0.5);
+    display: none; z-index: 1200; max-width: 420px;
+  }
+  .toast.error { border-color: var(--danger); color: #ffd4d4; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span> CMF Watchface Studio <span class="badge">:12000</span>
+  </div>
+  <div class="toolbar">
+    <button onclick="undo()" id="undoBtn" title="Ctrl+Z">Undo</button>
+    <button onclick="redo()" id="redoBtn" title="Ctrl+Y">Redo</button>
+    <button onclick="decompileAll()">Decompile All</button>
+    <input type="file" id="binUpload" accept=".bin" style="display:none" onchange="uploadBin(this)" />
+    <button onclick="document.getElementById('binUpload').click()">Upload .bin</button>
+    <button onclick="compileCurrent()" class="primary">Compile &rarr; prebuilt/</button>
+    <button onclick="compileAll()">Compile All</button>
+    <button onclick="downloadCurrentBin()">Download .bin</button>
+    <button onclick="openWatchModal()" class="warn">Watch / Flash / Firmware</button>
+    <label title="UI Accent Color" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);">
+      Theme <input type="color" id="themeColor" value="#83d66a" oninput="setThemeColor(this.value)" />
+    </label>
+  </div>
+</header>
+
+<div class="workspace">
+  <!-- LEFT SIDEBAR -->
+  <div class="sidebar">
+    <div class="section">
+      <div class="section-title">
+        <span>Projects (watch-faces/projects)</span>
+        <button class="sm primary" onclick="createProject()">+ New</button>
+      </div>
+      <div id="projectList"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">
+        <span>Prebuilt .bin</span>
+        <span class="badge" id="prebuiltCount">0</span>
+      </div>
+      <div id="prebuiltList"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span>Quick-Add Widget Presets</span></div>
+      <div class="preset-grid">
+        <button class="sm" onclick="addPreset('sec_circle')">+ Seconds Circle</button>
+        <button class="sm" onclick="addPreset('date_day')">+ Date &amp; Day</button>
+        <button class="sm" onclick="addPreset('battery')">+ Battery %</button>
+        <button class="sm" onclick="addPreset('steps')">+ Steps</button>
+        <button class="sm" onclick="addElement('Image')">+ Blank Image</button>
+        <button class="sm" onclick="addElement('Number')">+ Blank Number</button>
+        <button class="sm" onclick="addElement('Hand')">+ Analog Hand</button>
+        <button class="sm" onclick="addElement('Group')">+ Group</button>
+      </div>
+    </div>
+
+    <div class="section" style="flex:1">
+      <div class="section-title">
+        <span>Layers (<span id="screenLabel">main</span>)</span>
+        <span class="badge" id="layerCount">0</span>
+      </div>
+      <div id="layerList"></div>
+    </div>
+  </div>
+
+  <!-- CENTER CANVAS -->
+  <div class="center">
+    <div class="sim-bar">
+      <label>Screen
+        <select id="screenSelect" onchange="switchScreen()">
+          <option value="main">Main</option>
+          <option value="aod">AOD</option>
+        </select>
+      </label>
+      <button class="sm" id="aodToggleBtn" onclick="toggleAod()">+ Add AOD</button>
+      <label><input type="checkbox" id="liveClock" checked onchange="renderCanvas()" /> Live</label>
+      <label>Time <input type="time" id="simTime" step="1" value="10:09:06" onchange="onSimInput()" /></label>
+      <label>Day <input type="number" id="simDay" min="1" max="31" value="8" style="width:50px" onchange="onSimInput()" /></label>
+      <label>Wkday
+        <select id="simWeekday" onchange="onSimInput()">
+          <option value="0">SUN</option><option value="1">MON</option><option value="2">TUE</option>
+          <option value="3">WED</option><option value="4" selected>THU</option><option value="5">FRI</option><option value="6">SAT</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="sim24h" checked onchange="onSimInput()" /> 24h</label>
+      <label>Bat <input type="number" id="simBattery" min="0" max="100" value="85" style="width:48px" onchange="onSimInput()" /></label>
+      <label>Steps <input type="number" id="simSteps" value="6789" style="width:62px" onchange="onSimInput()" /></label>
+    </div>
+
+    <div class="sim-bar">
+      <label><input type="checkbox" id="showGrid" onchange="renderCanvas()" /> Grid</label>
+      <label><input type="checkbox" id="showCrosshair" onchange="renderCanvas()" /> Center Cross</label>
+      <label><input type="checkbox" id="showSafe" checked onchange="renderCanvas()" /> Bezel Guide</label>
+      <label>Zoom
+        <select id="zoomSelect" onchange="applyZoom()">
+          <option value="0.75">75%</option>
+          <option value="1" selected>100%</option>
+          <option value="1.2">120%</option>
+        </select>
+      </label>
+      <button class="sm" onclick="centerSelected('x')">Center X</button>
+      <button class="sm" onclick="centerSelected('y')">Center Y</button>
+      <button class="sm" onclick="duplicateSelected()">Duplicate</button>
+    </div>
+
+    <div class="bezel" id="bezelBox">
+      <canvas id="wfCanvas" width="466" height="466"></canvas>
+    </div>
+    <div style="color:var(--muted);font-size:11px;text-align:center;">
+      Click to select &bull; Drag to move &bull; Arrow keys nudge 1px (Shift+Arrow = 10px) &bull; Delete key removes layer
+    </div>
+  </div>
+
+  <!-- RIGHT INSPECTOR -->
+  <div class="inspector">
+    <div class="tabs">
+      <div class="tab active" onclick="showTab('inspectorTab', this)">Inspector</div>
+      <div class="tab" onclick="showTab('assetsTab', this)">Assets &amp; Gen</div>
+      <div class="tab" onclick="showTab('codeTab', this)">watchface.py</div>
+    </div>
+
+    <div id="inspectorTab" class="tab-body active">
+      <div class="section-title">
+        <span>Watchface Settings</span>
+        <button class="sm primary" onclick="saveProject()">Save Changes</button>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Watchface Name</label><input id="wfName" oninput="updateWfMeta()" /></div>
+        <div class="field"><label>ID Byte (hex)</label><input id="wfIdByte" oninput="updateWfMeta()" /></div>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Preview Image</label><input id="scrPreview" oninput="updateScreenMeta()" /></div>
+        <div class="field"><label>Preview CF</label><input id="scrPreviewCf" oninput="updateScreenMeta()" /></div>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--border);margin:10px 0;" />
+      <div id="elementInspector"><div style="color:var(--muted)">Select a layer to edit its properties.</div></div>
+    </div>
+
+    <div id="assetsTab" class="tab-body">
+      <div class="card">
+        <div class="section-title"><span>Built-in PNG Asset Generator</span></div>
+        <div class="form-grid">
+          <div class="field"><label>Generator Type</label>
+            <select id="genKind" onchange="toggleGenFields()">
+              <option value="shape">Circle / Pill</option>
+              <option value="digits">Digit Set (0-9)</option>
+              <option value="weekdays">Weekdays (SUN-SAT)</option>
+              <option value="text">Custom Text</option>
+            </select>
+          </div>
+          <div class="field"><label>File Prefix</label><input id="genPrefix" value="custom" /></div>
+          <div class="field"><label>Width (px)</label><input id="genW" type="number" value="80" /></div>
+          <div class="field"><label>Height (px)</label><input id="genH" type="number" value="80" /></div>
+          <div class="field"><label>Fill Color</label><input id="genFill" type="color" value="#83d66a" /></div>
+          <div class="field"><label>Outline / Border</label><input id="genStroke" type="color" value="#000000" /></div>
+          <div class="field"><label>Border / Stroke px</label><input id="genBw" type="number" value="2" /></div>
+          <div class="field" id="genFontWrap" style="display:none"><label>Font Size</label><input id="genFont" type="number" value="26" /></div>
+          <div class="field" id="genShapeWrap"><label>Shape</label>
+            <select id="genShape"><option value="circle">Circle</option><option value="rect">Rounded Pill</option></select>
+          </div>
+          <div class="field" id="genTextWrap" style="display:none"><label>Text</label><input id="genText" value="BPM" /></div>
+        </div>
+        <button class="primary sm" style="width:100%" onclick="generateAsset()">Generate PNG Asset(s)</button>
+      </div>
+
+      <div class="section-title">
+        <span>Project Assets (PNG)</span>
+        <input type="file" id="assetUpload" accept=".png" multiple style="display:none" onchange="uploadAssets(this)" />
+        <button class="sm primary" onclick="document.getElementById('assetUpload').click()">+ Upload PNG</button>
+      </div>
+      <div class="asset-grid" id="assetGrid"></div>
+    </div>
+
+    <div id="codeTab" class="tab-body">
+      <div class="section-title">
+        <span>watchface.py</span>
+        <button class="sm primary" onclick="saveRawCode()">Save Code</button>
+      </div>
+      <textarea id="rawCodeBox" style="width:100%;height:calc(100vh - 185px);font-family:ui-monospace,monospace;font-size:11px;line-height:1.4;"></textarea>
+    </div>
+  </div>
+</div>
+
+<!-- WATCH / FLASH / FIRMWARE CONTROL CENTER MODAL -->
+<div class="modal-backdrop" id="watchModal">
+  <div class="modal">
+    <div class="modal-head">
+      <strong>CMF Watch Pro 2 &mdash; BLE Flash, Firmware &amp; Apps Control Center</strong>
+      <button class="sm" onclick="closeWatchModal()">Close</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <div class="card">
+          <div class="section-title"><span>1. Watch BLE Target &amp; Pairing</span></div>
+          <div class="form-grid" style="margin-bottom:8px;">
+            <div class="field"><label>Manual Bluetooth MAC (blank = auto-scan)</label><input id="watchAddr" placeholder="AA:BB:CC:DD:EE:FF" /></div>
+            <div class="field"><label>Authkey Status</label><input id="authStatus" disabled /></div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="sm" onclick="saveWatchAddr()">Save MAC</button>
+            <button class="sm" onclick="runWatchAction('scan')">Scan Watches</button>
+            <button class="sm primary" onclick="runWatchAction('pair')">Pair &amp; Save Authkey</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title"><span>2. Flash / Replace / Delete Watch Faces</span></div>
+          <div class="field"><label>Select .bin from watch-faces/prebuilt/</label><select id="flashWfSelect"></select></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            <button class="sm primary" onclick="flashSelectedWf()">Flash / Replace Watch Face</button>
+            <button class="sm" onclick="runWatchAction('wf-dials')">List Installed Dial IDs</button>
+          </div>
+          <div class="form-grid">
+            <input id="delDialId" placeholder="Dial ID to delete (e.g. 123456)" />
+            <button class="sm danger" onclick="deleteWatchDial()">Delete Dial ID</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title"><span>3. Firmware OTA &amp; Build</span></div>
+          <div style="color:var(--warn);font-size:11px;margin-bottom:6px;">
+            Turn OFF phone Bluetooth before flashing firmware over BLE.
+          </div>
+          <div class="field"><label>Firmware Image (.bin)</label><select id="flashFwSelect"></select></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="sm warn" onclick="flashSelectedFw()">Flash Firmware (BLE OTA)</button>
+            <button class="sm" onclick="runWatchAction('fw-build')">Build Custom FW (build-fw.sh)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title"><span>4. Watch Apps (.wp2app)</span></div>
+          <div class="field"><label>Prebuilt App</label><select id="installAppSelect"></select></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="sm primary" onclick="installSelectedApp()">Install App</button>
+            <button class="sm" onclick="runWatchAction('apps-list')">List Installed Apps</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="section-title">
+          <span>Live Command Output</span>
+          <span class="badge" id="jobStatus">idle</span>
+        </div>
+        <pre class="console" id="jobConsole" style="flex:1;min-height:420px;max-height:68vh;">Ready. Select an operation on the left.</pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let STATE = { prebuilt: [], projects: [], firmwares: [], apps: [], watch_target: {}, sources: {}, ops: {}, cfs: {} };
+let CURRENT_PROJECT = null;
+let WF = null;
+let ASSETS = [];
+let SCREEN_KEY = 'main';
+let SELECTED_PATH = null;
+let IMG_CACHE = new Map();
+let DRAG = null;
+let UNDO_STACK = [];
+let REDO_STACK = [];
+let JOB_TIMER = null;
+
+function setThemeColor(hex) {
+  document.documentElement.style.setProperty('--accent', hex);
+  localStorage.setItem('wf_studio_accent', hex);
+}
+const savedAccent = localStorage.getItem('wf_studio_accent');
+if (savedAccent) { document.getElementById('themeColor').value = savedAccent; setThemeColor(savedAccent); }
+
+function toast(msg, isError=false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (isError ? ' error' : '');
+  t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.style.display = 'none', 4000);
+}
+
+async function api(url, opts={}) {
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function pushUndo() {
+  if (!WF) return;
+  UNDO_STACK.push(JSON.stringify(WF));
+  if (UNDO_STACK.length > 50) UNDO_STACK.shift();
+  REDO_STACK = [];
+  updateUndoButtons();
+}
+function undo() {
+  if (!UNDO_STACK.length) return;
+  REDO_STACK.push(JSON.stringify(WF));
+  WF = JSON.parse(UNDO_STACK.pop());
+  refreshAfterEdit();
+}
+function redo() {
+  if (!REDO_STACK.length) return;
+  UNDO_STACK.push(JSON.stringify(WF));
+  WF = JSON.parse(REDO_STACK.pop());
+  refreshAfterEdit();
+}
+function updateUndoButtons() {
+  document.getElementById('undoBtn').disabled = !UNDO_STACK.length;
+  document.getElementById('redoBtn').disabled = !REDO_STACK.length;
+}
+function refreshAfterEdit() {
+  updateUndoButtons();
+  syncTopFields(); renderLayers(); renderInspector(); renderCanvas();
+}
+
+async function loadState(selectProj=null) {
+  STATE = await api('/api/state');
+  renderSidebar();
+  syncWatchModalData();
+  const target = selectProj || CURRENT_PROJECT || (STATE.projects[0] && STATE.projects[0].name);
+  if (target && STATE.projects.some(p => p.name === target)) {
+    await openProject(target);
+  }
+}
+
+function renderSidebar() {
+  const pl = document.getElementById('projectList');
+  pl.innerHTML = '';
+  for (const p of STATE.projects) {
+    const div = document.createElement('div');
+    div.className = 'list-item' + (p.name === CURRENT_PROJECT ? ' active' : '');
+    div.innerHTML = `<span class="label" title="${p.name}">${p.name}</span>
+      <span class="badge">${p.assets_count}</span>
+      <button class="sm danger" onclick="event.stopPropagation();deleteProject('${p.name}')">&times;</button>`;
+    div.onclick = () => openProject(p.name);
+    pl.appendChild(div);
+  }
+
+  document.getElementById('prebuiltCount').textContent = STATE.prebuilt.length;
+  const bl = document.getElementById('prebuiltList');
+  bl.innerHTML = '';
+  for (const b of STATE.prebuilt) {
+    const div = document.createElement('div');
+    div.className = 'list-item';
+    div.innerHTML = `<span class="label" title="${b.filename}">${b.filename}</span>
+      <button class="sm" onclick="decompileOne('${b.filename}')">Decompile</button>
+      <button class="sm danger" onclick="deletePrebuilt('${b.filename}')">&times;</button>`;
+    bl.appendChild(div);
+  }
+}
+
+async function openProject(name) {
+  const data = await api(`/api/project/${encodeURIComponent(name)}`);
+  CURRENT_PROJECT = data.project;
+  WF = data.watchface;
+  ASSETS = data.assets;
+  UNDO_STACK = []; REDO_STACK = []; updateUndoButtons();
+  document.getElementById('rawCodeBox').value = data.raw_code;
+  IMG_CACHE.clear();
+  if (!WF.aod && SCREEN_KEY === 'aod') SCREEN_KEY = 'main';
+  SELECTED_PATH = null;
+  renderSidebar();
+  syncTopFields();
+  renderLayers();
+  renderInspector();
+  renderAssets();
+  await preloadAssets();
+  renderCanvas();
+}
+
+function syncTopFields() {
+  if (!WF) return;
+  document.getElementById('wfName').value = WF.name || '';
+  document.getElementById('wfIdByte').value = '0x' + (WF.id_byte ?? 10).toString(16).padStart(2, '0');
+  document.getElementById('screenSelect').value = SCREEN_KEY;
+  document.getElementById('screenLabel').textContent = SCREEN_KEY;
+  const scr = WF[SCREEN_KEY];
+  document.getElementById('scrPreview').value = scr?.preview || '';
+  document.getElementById('scrPreviewCf').value = scr?.preview_cf || '';
+  document.getElementById('aodToggleBtn').textContent = WF.aod ? 'Remove AOD' : '+ Add AOD';
+  document.querySelector('#screenSelect option[value="aod"]').disabled = !WF.aod;
+}
+
+function updateWfMeta() {
+  if (!WF) return;
+  WF.name = document.getElementById('wfName').value;
+  const idv = parseInt(document.getElementById('wfIdByte').value, 16);
+  if (!isNaN(idv)) WF.id_byte = idv;
+}
+function updateScreenMeta() {
+  const scr = WF?.[SCREEN_KEY];
+  if (!scr) return;
+  scr.preview = document.getElementById('scrPreview').value || null;
+  scr.preview_cf = document.getElementById('scrPreviewCf').value || null;
+}
+
+function switchScreen() {
+  SCREEN_KEY = document.getElementById('screenSelect').value;
+  SELECTED_PATH = null;
+  syncTopFields(); renderLayers(); renderInspector(); renderCanvas();
+}
+
+function toggleAod() {
+  if (!WF) return;
+  pushUndo();
+  if (WF.aod) { WF.aod = null; SCREEN_KEY = 'main'; }
+  else {
+    WF.aod = { preview: null, preview_cf: null, preview_prefix_hex: '0000000000', preview_ref_kind: 0x61, elements: [] };
+    SCREEN_KEY = 'aod';
+  }
+  syncTopFields(); renderLayers(); renderInspector(); renderCanvas();
+}
+
+function getListByPath(path) {
+  let list = WF[SCREEN_KEY].elements;
+  for (let i = 0; i < path.length - 1; i++) list = list[path[i]].elements;
+  return list;
+}
+function getByPath(path) {
+  if (!path || !WF) return null;
+  let list = WF[SCREEN_KEY].elements;
+  for (let i = 0; i < path.length - 1; i++) {
+    if (!list[path[i]]) return null;
+    list = list[path[i]].elements;
+  }
+  return list[path[path.length - 1]] || null;
+}
+
+function renderLayers() {
+  const box = document.getElementById('layerList');
+  box.innerHTML = '';
+  const scr = WF?.[SCREEN_KEY];
+  if (!scr) return;
+  document.getElementById('layerCount').textContent = scr.elements.length;
+
+  function addRow(el, path, depth) {
+    const div = document.createElement('div');
+    const isSel = JSON.stringify(path) === JSON.stringify(SELECTED_PATH);
+    div.className = 'list-item' + (isSel ? ' active' : '');
+    div.style.paddingLeft = (8 + depth * 12) + 'px';
+    const desc = el.type === 'Group' ? `Group (${el.elements.length})`
+      : el.type === 'RawNode' ? `Raw 0x${el.tag.toString(16)}`
+      : `${el.type} [${el.source}] (${el.x},${el.y})`;
+    div.innerHTML = `<span class="label" title="${desc}">${desc}</span>
+      <button class="sm" onclick="event.stopPropagation();moveLayer(${JSON.stringify(path)}, -1)">&uarr;</button>
+      <button class="sm" onclick="event.stopPropagation();moveLayer(${JSON.stringify(path)}, 1)">&darr;</button>
+      <button class="sm danger" onclick="event.stopPropagation();removeLayer(${JSON.stringify(path)})">&times;</button>`;
+    div.onclick = () => { SELECTED_PATH = path; renderLayers(); renderInspector(); renderCanvas(); };
+    box.appendChild(div);
+    if (el.type === 'Group') el.elements.forEach((c, idx) => addRow(c, [...path, idx], depth + 1));
+  }
+  scr.elements.forEach((el, idx) => addRow(el, [idx], 0));
+}
+
+function moveLayer(path, dir) {
+  pushUndo();
+  const list = getListByPath(path);
+  const i = path[path.length - 1], j = i + dir;
+  if (j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  SELECTED_PATH = [...path.slice(0, -1), j];
+  renderLayers(); renderCanvas();
+}
+
+function removeLayer(path) {
+  pushUndo();
+  const list = getListByPath(path);
+  list.splice(path[path.length - 1], 1);
+  SELECTED_PATH = null;
+  renderLayers(); renderInspector(); renderCanvas();
+}
+
+function duplicateSelected() {
+  const el = getByPath(SELECTED_PATH);
+  if (!el) return;
+  pushUndo();
+  const clone = JSON.parse(JSON.stringify(el));
+  if ('x' in clone) { clone.x += 12; clone.y += 12; }
+  const list = getListByPath(SELECTED_PATH);
+  const idx = SELECTED_PATH[SELECTED_PATH.length - 1] + 1;
+  list.splice(idx, 0, clone);
+  SELECTED_PATH = [...SELECTED_PATH.slice(0, -1), idx];
+  renderLayers(); renderInspector(); renderCanvas();
+}
+
+function centerSelected(axis) {
+  const el = getByPath(SELECTED_PATH);
+  if (!el || !('x' in el)) return;
+  pushUndo();
+  const box = HIT_BOXES.find(b => JSON.stringify(b.path) === JSON.stringify(SELECTED_PATH));
+  const bw = box ? box.w : 40, bh = box ? box.h : 40;
+  if (axis === 'x') el.x = Math.round((466 - bw) / 2);
+  else el.y = Math.round((466 - bh) / 2);
+  renderLayers(); renderInspector(); renderCanvas();
+}
+
+function addElement(type) {
+  if (!WF) return;
+  pushUndo();
+  const firstAsset = ASSETS[0]?.path || '';
+  let el;
+  if (type === 'Image') {
+    el = { type: 'Image', x: 180, y: 180, w: 0, h: 0, srcs: firstAsset ? [firstAsset] : [], source: 'static', param: 0, flags: 0, align: 0, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null };
+  } else if (type === 'Number') {
+    el = { type: 'Number', x: 180, y: 180, w: 0, h: 0, digits: ASSETS.slice(0, 10).map(a => a.path), source: 'hour', fmt: '02d', param: 60, flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null };
+  } else if (type === 'Hand') {
+    el = { type: 'Hand', x: 200, y: 100, w: 0, h: 0, src: firstAsset, pivot: [10, 120], pivot_mode: 1, source: 'hand_second', param: 60, flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null };
+  } else {
+    el = { type: 'Group', frame: [0, 0, 466, 466], frame_extra_hex: '', elements: [] };
+  }
+  const sel = getByPath(SELECTED_PATH);
+  if (sel && sel.type === 'Group') {
+    sel.elements.push(el);
+    SELECTED_PATH = [...SELECTED_PATH, sel.elements.length - 1];
+  } else {
+    WF[SCREEN_KEY].elements.push(el);
+    SELECTED_PATH = [WF[SCREEN_KEY].elements.length - 1];
+  }
+  renderLayers(); renderInspector(); renderCanvas();
+}
+
+async function addPreset(kind) {
+  if (!CURRENT_PROJECT) return;
+  try {
+    pushUndo();
+    const ts = Date.now().toString().slice(-4);
+    if (kind === 'sec_circle') {
+      const r1 = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+        method: 'POST', body: JSON.stringify({ kind: 'shape', shape: 'circle', prefix: `sec_${ts}`, w: 80, h: 80, fill: '#83D66A', border: '#000000', border_width: 2 }),
+      });
+      const r2 = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+        method: 'POST', body: JSON.stringify({ kind: 'digits', prefix: `secd_${ts}`, w: 23, h: 34, font_size: 30, fill: '#FFFFFF', stroke: '#000000', stroke_width: 0 }),
+      });
+      ASSETS = r2.assets;
+      WF[SCREEN_KEY].elements.push(
+        { type: 'Image', x: 318, y: 318, w: 0, h: 0, srcs: r1.created, source: 'static', param: 0, flags: 0, align: 0, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null },
+        { type: 'Number', x: 335, y: 341, w: 0, h: 0, digits: r2.created, source: 17, fmt: '02d', param: 100000, flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null },
+      );
+    } else if (kind === 'date_day') {
+      const r1 = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+        method: 'POST', body: JSON.stringify({ kind: 'digits', prefix: `dt_${ts}`, w: 20, h: 30, font_size: 26, fill: '#FFFFFF', stroke: '#000000', stroke_width: 2 }),
+      });
+      const r2 = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+        method: 'POST', body: JSON.stringify({ kind: 'weekdays', prefix: `wk_${ts}`, w: 68, h: 24, font_size: 20, fill: '#FFFFFF', stroke: '#000000', stroke_width: 2 }),
+      });
+      ASSETS = r2.assets;
+      WF[SCREEN_KEY].elements.push(
+        { type: 'Number', x: 24, y: 198, w: 0, h: 0, digits: r1.created, source: 23, fmt: '02d', param: 100000, flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null },
+        { type: 'Number', x: 10, y: 232, w: 0, h: 0, digits: r2.created, source: 24, fmt: '01d', param: 100000, flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null },
+      );
+    } else if (kind === 'battery' || kind === 'steps') {
+      const isBat = kind === 'battery';
+      const r1 = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+        method: 'POST', body: JSON.stringify({ kind: 'digits', prefix: `${kind}_${ts}`, w: 16, h: 22, font_size: 19, fill: '#FFFFFF', stroke: '#000000', stroke_width: 2 }),
+      });
+      ASSETS = r1.assets;
+      WF[SCREEN_KEY].elements.push({
+        type: 'Number', x: 200, y: isBat ? 40 : 410, w: 0, h: 0, digits: r1.created,
+        source: isBat ? 'battery' : 'steps', fmt: isBat ? '02d' : '05d', param: 100000,
+        flags: 1, align: 4, f9: 0, f12: 0, ref_kind: 0x61, cf: 'RGB565+A8', bind: null,
+      });
+    }
+    await preloadAssets();
+    renderAssets(); renderLayers(); renderInspector(); renderCanvas();
+    toast(`Added ${kind} preset`);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderInspector() {
+  const box = document.getElementById('elementInspector');
+  const el = getByPath(SELECTED_PATH);
+  if (!el) { box.innerHTML = '<div style="color:var(--muted)">Select a layer to edit its properties.</div>'; return; }
+
+  const srcOpts = Object.entries(STATE.sources).map(([k, v]) => `<option value="${v}">${v} (${k})</option>`).join('');
+  let html = `<div class="section-title"><span>${el.type} Properties</span>
+    <div style="display:flex;gap:4px;">
+      <button class="sm" onclick="duplicateSelected()">Dup</button>
+      <button class="sm danger" onclick="removeLayer(SELECTED_PATH)">Del</button>
+    </div></div>`;
+
+  if (el.type === 'Group') {
+    html += `<div class="form-grid">
+      <div class="field"><label>Frame X</label><input type="number" value="${el.frame[0]}" oninput="updArr('frame',0,+this.value)" /></div>
+      <div class="field"><label>Frame Y</label><input type="number" value="${el.frame[1]}" oninput="updArr('frame',1,+this.value)" /></div>
+      <div class="field"><label>Frame W</label><input type="number" value="${el.frame[2]}" oninput="updArr('frame',2,+this.value)" /></div>
+      <div class="field"><label>Frame H</label><input type="number" value="${el.frame[3]}" oninput="updArr('frame',3,+this.value)" /></div>
+    </div>`;
+    box.innerHTML = html; return;
+  }
+
+  if (el.type === 'RawNode') {
+    html += `<div class="field"><label>Tag (hex)</label><input value="0x${el.tag.toString(16)}" disabled /></div>
+      <div class="field"><label>Value Hex</label><textarea rows="4" oninput="upd('value_hex',this.value)">${el.value_hex}</textarea></div>`;
+    box.innerHTML = html; return;
+  }
+
+  html += `<div class="form-grid">
+    <div class="field"><label>X</label><input type="number" value="${el.x}" oninput="upd('x',+this.value)" /></div>
+    <div class="field"><label>Y</label><input type="number" value="${el.y}" oninput="upd('y',+this.value)" /></div>
+    <div class="field"><label>W (0=auto)</label><input type="number" value="${el.w}" oninput="upd('w',+this.value)" /></div>
+    <div class="field"><label>H (0=auto)</label><input type="number" value="${el.h}" oninput="upd('h',+this.value)" /></div>
+    <div class="field"><label>Source (name or ID)</label><input list="srcList" value="${el.source}" oninput="upd('source', isNaN(+this.value)||this.value==='' ? this.value : +this.value)" /><datalist id="srcList">${srcOpts}</datalist></div>
+    <div class="field"><label>Param</label><input type="number" value="${el.param}" oninput="upd('param',+this.value)" /></div>
+    <div class="field"><label>Flags</label><input type="number" value="${el.flags}" oninput="upd('flags',+this.value)" /></div>
+    <div class="field"><label>Align</label><input type="number" value="${el.align}" oninput="upd('align',+this.value)" /></div>
+  </div>`;
+
+  if (el.type === 'Number') {
+    html += `<div class="form-grid">
+      <div class="field"><label>Format (02d, 2d, 05d)</label><input value="${el.fmt}" oninput="upd('fmt',this.value)" /></div>
+      <div class="field"><label>Color Format</label><input value="${el.cf || ''}" oninput="upd('cf',this.value||null)" /></div>
+    </div>
+    <div class="field"><label>Digits (one asset path per line)</label>
+      <textarea rows="4" oninput="upd('digits', this.value.split('\\n').map(s=>s.trim()).filter(Boolean))">${(el.digits||[]).join('\n')}</textarea>
+    </div>`;
+  } else if (el.type === 'Image') {
+    html += `<div class="field"><label>Color Format</label><input value="${el.cf || ''}" oninput="upd('cf',this.value||null)" /></div>
+    <div class="field"><label>Image Asset(s) (one per line)</label>
+      <textarea rows="3" oninput="upd('srcs', this.value.split('\\n').map(s=>s.trim()).filter(Boolean))">${(el.srcs||[]).join('\n')}</textarea>
+    </div>`;
+  } else if (el.type === 'Hand') {
+    html += `<div class="form-grid">
+      <div class="field"><label>Pivot X</label><input type="number" value="${el.pivot[0]}" oninput="updArr('pivot',0,+this.value)" /></div>
+      <div class="field"><label>Pivot Y</label><input type="number" value="${el.pivot[1]}" oninput="updArr('pivot',1,+this.value)" /></div>
+    </div>
+    <div class="field"><label>Hand Asset</label><input value="${el.src}" oninput="upd('src',this.value)" /></div>`;
+  }
+
+  // Visual Bind Builder
+  const conds = el.bind || [];
+  html += `<div class="section-title" style="margin-top:8px;">
+    <span>Bind Conditions</span>
+    <button class="sm" onclick="addBindCond()">+ Cond</button>
+  </div>`;
+  conds.forEach((c, idx) => {
+    const opSel = ['==','!=','>','<=','>=','<'].map(op => `<option ${c.op===op?'selected':''}>${op}</option>`).join('');
+    html += `<div class="form-grid-3" style="margin-bottom:5px;align-items:center;">
+      <input list="srcList" value="${c.source}" oninput="updBind(${idx},'source',isNaN(+this.value)||this.value===''?this.value:+this.value)" />
+      <select onchange="updBind(${idx},'op',this.value)">${opSel}</select>
+      <div style="display:flex;gap:3px;">
+        <input type="number" value="${c.value}" oninput="updBind(${idx},'value',+this.value)" style="width:100%" />
+        <button class="sm danger" onclick="removeBindCond(${idx})">&times;</button>
+      </div>
+    </div>`;
+  });
+  box.innerHTML = html;
+}
+
+function addBindCond() {
+  const el = getByPath(SELECTED_PATH); if (!el) return;
+  pushUndo();
+  el.bind = el.bind || [];
+  el.bind.push({ source: 'is_24h', op: '==', value: 1 });
+  renderInspector(); renderCanvas();
+}
+function updBind(idx, k, v) {
+  const el = getByPath(SELECTED_PATH); if (!el || !el.bind) return;
+  el.bind[idx][k] = v; renderCanvas();
+}
+function removeBindCond(idx) {
+  const el = getByPath(SELECTED_PATH); if (!el || !el.bind) return;
+  pushUndo();
+  el.bind.splice(idx, 1);
+  if (!el.bind.length) el.bind = null;
+  renderInspector(); renderCanvas();
+}
+
+function upd(k, v) { const el = getByPath(SELECTED_PATH); if (el) { el[k] = v; renderLayers(); renderCanvas(); } }
+function updArr(k, i, v) { const el = getByPath(SELECTED_PATH); if (el) { el[k][i] = v; renderLayers(); renderCanvas(); } }
+
+function toggleGenFields() {
+  const k = document.getElementById('genKind').value;
+  document.getElementById('genShapeWrap').style.display = k === 'shape' ? '' : 'none';
+  document.getElementById('genFontWrap').style.display = k !== 'shape' ? '' : 'none';
+  document.getElementById('genTextWrap').style.display = k === 'text' ? '' : 'none';
+}
+
+async function generateAsset() {
+  if (!CURRENT_PROJECT) return;
+  try {
+    const body = {
+      kind: document.getElementById('genKind').value,
+      prefix: document.getElementById('genPrefix').value,
+      w: +document.getElementById('genW').value,
+      h: +document.getElementById('genH').value,
+      fill: document.getElementById('genFill').value,
+      border: document.getElementById('genStroke').value,
+      stroke: document.getElementById('genStroke').value,
+      border_width: +document.getElementById('genBw').value,
+      stroke_width: +document.getElementById('genBw').value,
+      font_size: +document.getElementById('genFont').value,
+      shape: document.getElementById('genShape').value,
+      text: document.getElementById('genText').value,
+    };
+    const data = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/generate_asset`, {
+      method: 'POST', body: JSON.stringify(body),
+    });
+    ASSETS = data.assets;
+    await preloadAssets();
+    renderAssets(); renderCanvas();
+    toast(`Generated ${data.created.length} asset(s): ${data.created[0]}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderAssets() {
+  const g = document.getElementById('assetGrid');
+  g.innerHTML = '';
+  for (const a of ASSETS) {
+    const card = document.createElement('div');
+    card.className = 'asset-card';
+    card.innerHTML = `<img src="/api/project/${encodeURIComponent(CURRENT_PROJECT)}/${a.path}?t=${Date.now()}" />
+      <div class="aname">${a.name}</div>
+      <div style="display:flex;gap:4px;">
+        <button class="sm" onclick="navigator.clipboard?.writeText('${a.path}');toast('Copied ${a.path}')">Copy</button>
+        <button class="sm danger" onclick="deleteAsset('${a.path}')">&times;</button>
+      </div>`;
+    g.appendChild(card);
+  }
+}
+
+async function preloadAssets() {
+  await Promise.all(ASSETS.map(a => new Promise(res => {
+    const im = new window.Image();
+    im.onload = () => { IMG_CACHE.set(a.path, im); res(); };
+    im.onerror = res;
+    im.src = `/api/project/${encodeURIComponent(CURRENT_PROJECT)}/${a.path}?t=${Date.now()}`;
+  })));
+}
+
+function getSimValues() {
+  const live = document.getElementById('liveClock').checked;
+  const now = new Date();
+  let h, m, s;
+  if (live) {
+    h = now.getHours(); m = now.getMinutes(); s = now.getSeconds();
+    document.getElementById('simTime').value = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+  } else {
+    const parts = (document.getElementById('simTime').value || '10:09:06').split(':').map(Number);
+    h = parts[0] || 0; m = parts[1] || 0; s = parts[2] || 0;
+  }
+  const is24h = document.getElementById('sim24h').checked ? 1 : 0;
+  const hDisp = is24h ? h : (h % 12 || 12);
+  const day = +document.getElementById('simDay').value || 8;
+  const weekday = +document.getElementById('simWeekday').value || 0;
+  const bat = +document.getElementById('simBattery').value || 85;
+  const steps = +document.getElementById('simSteps').value || 0;
+  return {
+    0: 0, 1: hDisp, 2: Math.floor(hDisp / 10), 3: hDisp % 10, 4: hDisp,
+    7: hDisp, 11: m, 12: Math.floor(m / 10), 13: m % 10,
+    14: m, 17: s, 18: s, 20: is24h, 23: day, 24: weekday, 25: steps,
+    static: 0, hour: hDisp, minute: m, hand_minute: m, hand_second: s,
+    is_24h: is24h, day: day, weekday: weekday, steps: steps, battery: bat,
+  };
+}
+
+function checkBind(bind, sim) {
+  if (!bind || !bind.length) return true;
+  return bind.every(c => {
+    const val = sim[c.source] ?? 0;
+    if (c.op === '==' || c.op === 1) return val === c.value;
+    if (c.op === '!=' || c.op === 2) return val !== c.value;
+    if (c.op === '>' || c.op === 3) return val > c.value;
+    if (c.op === '<=' || c.op === 4) return val <= c.value;
+    if (c.op === '>=' || c.op === 5) return val >= c.value;
+    if (c.op === '<' || c.op === 6) return val < c.value;
+    return true;
+  });
+}
+
+let HIT_BOXES = [];
+function renderCanvas() {
+  const cv = document.getElementById('wfCanvas');
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 466, 466);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 466, 466);
+  HIT_BOXES = [];
+  const scr = WF?.[SCREEN_KEY];
+  if (!scr) return;
+  const sim = getSimValues();
+
+  function drawList(elements, ox, oy, prefixPath) {
+    elements.forEach((el, idx) => {
+      const path = [...prefixPath, idx];
+      if (el.type === 'Group') { drawList(el.elements, ox + el.frame[0], oy + el.frame[1], path); return; }
+      if (!checkBind(el.bind, sim)) return;
+      const dx = ox + (el.x || 0), dy = oy + (el.y || 0);
+      let bw = 40, bh = 40;
+
+      if (el.type === 'Image') {
+        const srcs = el.srcs || [];
+        const val = sim[el.source] ?? 0;
+        const p = srcs[srcs.length > 1 ? (val % srcs.length) : 0];
+        const im = IMG_CACHE.get(p);
+        if (im) { bw = el.w || im.width; bh = el.h || im.height; ctx.drawImage(im, dx, dy, bw, bh); }
+      } else if (el.type === 'Number') {
+        const digits = el.digits || [];
+        const val = Math.max(0, Math.floor(sim[el.source] ?? 0));
+        const fmt = String(el.fmt || '02d');
+        const width = parseInt(fmt.replace(/\D/g, ''), 10) || 1;
+        const pad = fmt.startsWith('0') && width > 1;
+        let str = String(val);
+        if (pad) str = str.padStart(width, '0');
+        let curX = dx, maxH = 0;
+        if (digits.length === 7 && width === 1) {
+          const im = IMG_CACHE.get(digits[val % 7]);
+          if (im) { ctx.drawImage(im, curX, dy); curX += im.width; maxH = im.height; }
+        } else {
+          for (const ch of str) {
+            const im = IMG_CACHE.get(digits[Number(ch) % digits.length]);
+            if (im) { ctx.drawImage(im, curX, dy); curX += im.width; maxH = Math.max(maxH, im.height); }
+          }
+        }
+        bw = Math.max(20, curX - dx); bh = Math.max(20, maxH);
+      } else if (el.type === 'Hand') {
+        const im = IMG_CACHE.get(el.src);
+        if (im) {
+          bw = el.w || im.width; bh = el.h || im.height;
+          const val = sim[el.source] ?? 0;
+          const ang = (val / (el.param || 60)) * Math.PI * 2;
+          ctx.save();
+          ctx.translate(dx + el.pivot[0], dy + el.pivot[1]);
+          ctx.rotate(ang);
+          ctx.drawImage(im, -el.pivot[0], -el.pivot[1], bw, bh);
+          ctx.restore();
+        }
+      }
+
+      HIT_BOXES.push({ path, x: dx, y: dy, w: bw, h: bh });
+      if (JSON.stringify(path) === JSON.stringify(SELECTED_PATH)) {
+        ctx.save();
+        ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#83d66a';
+        ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+        ctx.strokeRect(dx, dy, bw, bh);
+        if (el.type === 'Hand') {
+          ctx.setLineDash([]); ctx.fillStyle = '#f5b942';
+          ctx.beginPath(); ctx.arc(dx + el.pivot[0], dy + el.pivot[1], 4, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+    });
+  }
+  drawList(scr.elements, 0, 0, []);
+
+  // Overlays: Grid, Center Cross, Safe Bezel
+  ctx.save();
+  if (document.getElementById('showGrid').checked) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1;
+    for (let g = 40; g < 466; g += 40) {
+      ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, 466); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(466, g); ctx.stroke();
+    }
+  }
+  if (document.getElementById('showCrosshair').checked) {
+    ctx.strokeStyle = 'rgba(245,185,66,0.45)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(233, 0); ctx.lineTo(233, 466); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, 233); ctx.lineTo(466, 233); ctx.stroke();
+  }
+  if (document.getElementById('showSafe').checked) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.arc(233, 233, 223, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function applyZoom() {
+  const z = +document.getElementById('zoomSelect').value;
+  const cv = document.getElementById('wfCanvas');
+  const px = Math.round(466 * z);
+  cv.style.width = px + 'px'; cv.style.height = px + 'px';
+}
+
+const canvas = document.getElementById('wfCanvas');
+canvas.addEventListener('mousedown', e => {
+  const r = canvas.getBoundingClientRect();
+  const cx = (e.clientX - r.left) * (466 / r.width);
+  const cy = (e.clientY - r.top) * (466 / r.height);
+  for (let i = HIT_BOXES.length - 1; i >= 0; i--) {
+    const b = HIT_BOXES[i];
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+      SELECTED_PATH = b.path;
+      const el = getByPath(b.path);
+      pushUndo();
+      DRAG = { path: b.path, startX: cx, startY: cy, origX: el.x, origY: el.y };
+      renderLayers(); renderInspector(); renderCanvas();
+      return;
+    }
+  }
+  SELECTED_PATH = null; renderLayers(); renderInspector(); renderCanvas();
+});
+window.addEventListener('mousemove', e => {
+  if (!DRAG) return;
+  const r = canvas.getBoundingClientRect();
+  const cx = (e.clientX - r.left) * (466 / r.width);
+  const cy = (e.clientY - r.top) * (466 / r.height);
+  const el = getByPath(DRAG.path);
+  if (el) {
+    el.x = Math.round(DRAG.origX + (cx - DRAG.startX));
+    el.y = Math.round(DRAG.origY + (cy - DRAG.startY));
+    renderInspector(); renderCanvas();
+  }
+});
+window.addEventListener('mouseup', () => { if (DRAG) { DRAG = null; renderLayers(); } });
+
+// Keyboard shortcuts: Ctrl+Z, Ctrl+Y, Arrow nudging, Delete
+window.addEventListener('keydown', e => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+  const el = getByPath(SELECTED_PATH);
+  if (!el) return;
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeLayer(SELECTED_PATH); return; }
+  if ('x' in el && ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === 'ArrowLeft') el.x -= step;
+    if (e.key === 'ArrowRight') el.x += step;
+    if (e.key === 'ArrowUp') el.y -= step;
+    if (e.key === 'ArrowDown') el.y += step;
+    renderLayers(); renderInspector(); renderCanvas();
+  }
+});
+
+function onSimInput() { document.getElementById('liveClock').checked = false; renderCanvas(); }
+setInterval(() => { if (document.getElementById('liveClock').checked && WF) renderCanvas(); }, 1000);
+
+function showTab(id, tabEl) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.tab-body').forEach(b => b.classList.remove('active'));
+  tabEl.classList.add('active');
+  document.getElementById(id).classList.add('active');
+}
+
+async function saveProject() {
+  try {
+    const data = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/save`, {
+      method: 'POST', body: JSON.stringify({ watchface: WF }),
+    });
+    document.getElementById('rawCodeBox').value = data.raw_code;
+    toast('Saved watchface.py');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function saveRawCode() {
+  try {
+    const raw_code = document.getElementById('rawCodeBox').value;
+    const data = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/save`, {
+      method: 'POST', body: JSON.stringify({ raw_code }),
+    });
+    WF = data.watchface;
+    refreshAfterEdit();
+    toast('Saved watchface.py from code');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function decompileOne(filename) {
+  try {
+    const res = await api('/api/decompile', { method: 'POST', body: JSON.stringify({ filename }) });
+    toast(`Decompiled ${filename}`);
+    await loadState(res.decompiled[0]);
+  } catch (e) { toast(e.message, true); }
+}
+async function decompileAll() {
+  try {
+    const res = await api('/api/decompile', { method: 'POST', body: JSON.stringify({ all: true }) });
+    toast(`Decompiled ${res.decompiled.length} watchfaces`);
+    await loadState();
+  } catch (e) { toast(e.message, true); }
+}
+async function compileCurrent() {
+  if (!CURRENT_PROJECT) return;
+  try {
+    await saveProject();
+    const res = await api('/api/compile', { method: 'POST', body: JSON.stringify({ project: CURRENT_PROJECT }) });
+    const c = res.compiled[0];
+    toast(`Compiled ${c.filename} (${c.size} B) -> watch-faces/prebuilt/`);
+    STATE = res.state; renderSidebar(); syncWatchModalData();
+  } catch (e) { toast(e.message, true); }
+}
+async function compileAll() {
+  try {
+    const res = await api('/api/compile', { method: 'POST', body: JSON.stringify({ all: true }) });
+    toast(`Compiled ${res.compiled.length} watchfaces -> watch-faces/prebuilt/`);
+    STATE = res.state; renderSidebar(); syncWatchModalData();
+  } catch (e) { toast(e.message, true); }
+}
+function downloadCurrentBin() {
+  if (!CURRENT_PROJECT) return;
+  window.location.href = `/api/prebuilt/${encodeURIComponent(CURRENT_PROJECT + '.bin')}`;
+}
+async function createProject() {
+  const name = prompt('New project name (e.g. my_watchface):');
+  if (!name) return;
+  try {
+    await api('/api/project/create', { method: 'POST', body: JSON.stringify({ name }) });
+    toast(`Created project ${name}`);
+    await loadState(name);
+  } catch (e) { toast(e.message, true); }
+}
+async function deleteProject(name) {
+  if (!confirm(`Delete project ${name}?`)) return;
+  try {
+    await api(`/api/project/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    if (CURRENT_PROJECT === name) { CURRENT_PROJECT = null; WF = null; }
+    await loadState();
+  } catch (e) { toast(e.message, true); }
+}
+async function deletePrebuilt(filename) {
+  if (!confirm(`Delete ${filename} from prebuilt/?`)) return;
+  try {
+    await api(`/api/prebuilt/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+    await loadState();
+  } catch (e) { toast(e.message, true); }
+}
+
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const rd = new FileReader();
+    rd.onload = () => res(rd.result.split(',')[1]);
+    rd.onerror = rej;
+    rd.readAsDataURL(file);
+  });
+}
+async function uploadBin(input) {
+  const file = input.files[0]; if (!file) return;
+  try {
+    const data_b64 = await fileToBase64(file);
+    const res = await api('/api/decompile', { method: 'POST', body: JSON.stringify({ filename: file.name, data_b64 }) });
+    toast(`Uploaded & decompiled ${file.name}`);
+    await loadState(res.decompiled[0]);
+  } catch (e) { toast(e.message, true); }
+  input.value = '';
+}
+async function uploadAssets(input) {
+  if (!CURRENT_PROJECT) return;
+  try {
+    for (const file of input.files) {
+      const data_b64 = await fileToBase64(file);
+      const data = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/asset`, {
+        method: 'POST', body: JSON.stringify({ filename: file.name, data_b64 }),
+      });
+      ASSETS = data.assets;
+    }
+    await preloadAssets(); renderAssets(); renderCanvas();
+    toast('Uploaded asset(s)');
+  } catch (e) { toast(e.message, true); }
+  input.value = '';
+}
+async function deleteAsset(path) {
+  if (!confirm(`Delete ${path}?`)) return;
+  try {
+    const data = await api(`/api/project/${encodeURIComponent(CURRENT_PROJECT)}/asset?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
+    ASSETS = data.assets; renderAssets(); renderCanvas();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Watch & Firmware Control Center
+function openWatchModal() { syncWatchModalData(); document.getElementById('watchModal').classList.add('open'); }
+function closeWatchModal() { document.getElementById('watchModal').classList.remove('open'); }
+function syncWatchModalData() {
+  const wt = STATE.watch_target || {};
+  document.getElementById('watchAddr').value = wt.pinned_address || '';
+  document.getElementById('authStatus').value = wt.has_authkey ? 'Saved' : 'Not paired';
+
+  const wfSel = document.getElementById('flashWfSelect');
+  wfSel.innerHTML = (STATE.prebuilt || []).map(b => `<option value="${b.filename}">${b.filename} (${Math.round(b.size/1024)} KB)</option>`).join('');
+  const fwSel = document.getElementById('flashFwSelect');
+  fwSel.innerHTML = (STATE.firmwares || []).map(f => `<option value="${f.path}">[${f.kind}] ${f.filename} (${(f.size/1048576).toFixed(2)} MB)</option>`).join('');
+  const appSel = document.getElementById('installAppSelect');
+  appSel.innerHTML = (STATE.apps || []).map(a => `<option value="${a.filename}">${a.filename} (${Math.round(a.size/1024)} KB)</option>`).join('');
+}
+
+async function saveWatchAddr() {
+  try {
+    const res = await api('/api/watch/address', { method: 'POST', body: JSON.stringify({ address: document.getElementById('watchAddr').value }) });
+    STATE = res.state; syncWatchModalData(); toast('Saved watch MAC address');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function runWatchAction(action, extra={}) {
+  try {
+    const res = await api('/api/watch/action', {
+      method: 'POST',
+      body: JSON.stringify({ action, address: document.getElementById('watchAddr').value, ...extra }),
+    });
+    pollJob(res.job_id);
+  } catch (e) { toast(e.message, true); }
+}
+function flashSelectedWf() {
+  const filename = document.getElementById('flashWfSelect').value;
+  if (filename) runWatchAction('wf-flash', { filename, old_id: 'auto' });
+}
+function deleteWatchDial() {
+  const dial_id = document.getElementById('delDialId').value;
+  if (dial_id) runWatchAction('wf-delete', { dial_id });
+}
+function flashSelectedFw() {
+  const path = document.getElementById('flashFwSelect').value;
+  if (path && confirm(`Flash firmware ${path}? Make sure phone Bluetooth is OFF!`)) runWatchAction('fw-flash', { path });
+}
+function installSelectedApp() {
+  const filename = document.getElementById('installAppSelect').value;
+  if (filename) runWatchAction('apps-install', { filename });
+}
+
+function pollJob(jid) {
+  clearInterval(JOB_TIMER);
+  const con = document.getElementById('jobConsole');
+  const st = document.getElementById('jobStatus');
+  async function tick() {
+    try {
+      const j = await api(`/api/jobs/${jid}`);
+      st.textContent = j.status;
+      con.textContent = j.log;
+      con.scrollTop = con.scrollHeight;
+      if (j.status !== 'running') {
+        clearInterval(JOB_TIMER);
+        loadState().catch(()=>{});
+      }
+    } catch { clearInterval(JOB_TIMER); }
+  }
+  tick();
+  JOB_TIMER = setInterval(tick, 700);
+}
+
+loadState().catch(e => toast(e.message, true));
+</script>
+</body>
+</html>

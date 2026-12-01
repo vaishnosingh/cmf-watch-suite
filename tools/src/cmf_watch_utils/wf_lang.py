@@ -363,6 +363,33 @@ def _emit_screen(name: str, scr: Screen) -> list[str]:
     return lines
 
 
+def emit_watchface_py(wf_def: Watchface) -> str:
+    """Format a Watchface DSL object into a clean watchface.py source string."""
+    out = [
+        '"""High-level watchface definition (auto-decompiled from .bin).',
+        "",
+        "Edit coordinates, sources, bindings, or swap PNGs in assets/, then compile back to .bin.",
+        '"""',
+        "",
+        "from cmf_watch_utils.wf_dsl import (",
+        "    AssetRef, Bind, Cond, Group, Hand, Image, Number, RawNode, Screen, Watchface,",
+        ")",
+        "",
+        "watchface = Watchface(",
+        f"    name={wf_def.name!r},",
+    ]
+    if wf_def.header_flags != 0x01000000:
+        out.append(f"    header_flags={wf_def.header_flags:#010x},")
+    if wf_def.id_byte != 0x0A:
+        out.append(f"    id_byte={wf_def.id_byte:#04x},")
+    out.extend(_emit_screen("main", wf_def.main))
+    if wf_def.aod is not None:
+        out.extend(_emit_screen("aod", wf_def.aod))
+    out.append(")")
+    out.append("")
+    return "\n".join(out)
+
+
 def decompile_bin(bin_path: Path, project_dir: Path) -> Path:
     """Decompile a .bin watchface into ``project_dir/{watchface.py, assets/*.png}``."""
     blob = bin_path.read_bytes()
@@ -397,31 +424,15 @@ def decompile_bin(bin_path: Path, project_dir: Path) -> Path:
     main_scr = _parse_screen(main_node, asset_paths, res_cfs)
     aod_scr = _parse_screen(aod_node, asset_paths, res_cfs) if aod_node else None
 
-    out = [
-        '"""High-level watchface definition (auto-decompiled from .bin).',
-        "",
-        "Edit coordinates, sources, bindings, or swap PNGs in assets/, then compile back to .bin.",
-        '"""',
-        "",
-        "from cmf_watch_utils.wf_dsl import (",
-        "    AssetRef, Bind, Cond, Group, Hand, Image, Number, RawNode, Screen, Watchface,",
-        ")",
-        "",
-        "watchface = Watchface(",
-        f"    name={wf_name!r},",
-    ]
-    if header_flags != 0x01000000:
-        out.append(f"    header_flags={header_flags:#010x},")
-    if id_byte != 0x0A:
-        out.append(f"    id_byte={id_byte:#04x},")
-    out.extend(_emit_screen("main", main_scr))
-    if aod_scr is not None:
-        out.extend(_emit_screen("aod", aod_scr))
-    out.append(")")
-    out.append("")
-
+    wf_def = Watchface(
+        name=wf_name,
+        main=main_scr,
+        aod=aod_scr,
+        header_flags=header_flags,
+        id_byte=id_byte,
+    )
     wf_py = project_dir / "watchface.py"
-    wf_py.write_text("\n".join(out), encoding="utf-8")
+    wf_py.write_text(emit_watchface_py(wf_def), encoding="utf-8")
     return wf_py
 
 

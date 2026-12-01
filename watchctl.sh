@@ -48,6 +48,10 @@ case "${1:-menu}" in
         shift
         exec "$PY" -m cmf_watch_utils.wf_lang compile "$@"
         ;;
+    studio)
+        shift
+        exec "$PY" -m cmf_watch_utils.wf_studio "$@"
+        ;;
     build-fw)
         shift
         exec "$TOOLS_ROOT/scripts/build-fw.sh" "$@"
@@ -61,7 +65,7 @@ case "${1:-menu}" in
         exec "$SUITE_ROOT/setup.sh" "$@"
         ;;
     *)
-        echo "Usage: $0 [menu | setup | ota ... | watch ... | apps ... | fwkit ... | wf-decompile ... | wf-compile ... | build-fw ... | build-app ...]" >&2
+        echo "Usage: $0 [menu | setup | ota ... | watch ... | apps ... | fwkit ... | wf-decompile ... | wf-compile ... | studio ... | build-fw ... | build-app ...]" >&2
         exit 1
         ;;
 esac

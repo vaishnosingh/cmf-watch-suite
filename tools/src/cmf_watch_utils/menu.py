@@ -467,6 +467,7 @@ def watch_faces_menu() -> None:
         print("  5) Decompile ALL prebuilt .bin Watch Faces -> watch-faces/projects/")
         print("  6) Compile a High-Level Project (watchface.py) -> prebuilt/.bin")
         print("  7) Compile ALL High-Level Projects -> prebuilt/.bin")
+        print("  8) Launch Watchface Studio Web GUI (http://localhost:12000)")
         print("  0) Back")
         ch = ask("Choice", "0")
         if ch == "1":
@@ -530,6 +531,10 @@ def watch_faces_menu() -> None:
             pause()
         elif ch == "7":
             run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_lang", "compile", "--all"], cwd=TOOLS_DIR)
+            pause()
+        elif ch == "8":
+            print(_c(GREEN, "Starting Watchface Studio at http://localhost:12000 (Ctrl+C to stop)..."))
+            run_cmd([sys.executable, "-m", "cmf_watch_utils.wf_studio", "--port", "12000"], cwd=TOOLS_DIR)
             pause()
         elif ch == "0":
             return
